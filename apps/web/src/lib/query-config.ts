@@ -7,6 +7,10 @@ export const QUERY_CACHE_POLICY = {
     staleTime: 2 * 60_000,
     gcTime: 15 * 60_000,
   },
+  publicProfile: {
+    staleTime: 30_000,
+    gcTime: 10 * 60_000,
+  },
   jobs: {
     staleTime: 45_000,
     gcTime: 10 * 60_000,

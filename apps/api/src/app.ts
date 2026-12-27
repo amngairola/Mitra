@@ -21,12 +21,14 @@ import {
   type OutreachLlmRunner,
 } from "./modules/outreach/outreach.service.js";
 import { ProfileService } from "./modules/profile/profile.service.js";
+import { PublicProfileService } from "./modules/publicProfile/publicProfile.service.js";
 import { ReferralsService } from "./modules/referrals/referrals.service.js";
 import type {
   AuthRepository,
   GmailRepository,
   JobsRepository,
   ProfileRepository,
+  PublicProfileRepository,
   ReferralsRepository,
 } from "./repositories/contracts.js";
 import {
@@ -34,6 +36,7 @@ import {
   prismaGmailRepository,
   prismaJobsRepository,
   prismaProfileRepository,
+  prismaPublicProfileRepository,
   prismaReferralsRepository,
 } from "./repositories/prisma.repositories.js";
 import { createApiRouter } from "./routes/index.js";
@@ -46,6 +49,7 @@ import { createSafePublicUrlFetcher, type PublicUrlFetcher } from "./utils/urlSa
 export interface CreateAppOptions {
   authRepository?: AuthRepository;
   profileRepository?: ProfileRepository;
+  publicProfileRepository?: PublicProfileRepository;
   jobsRepository?: JobsRepository;
   referralsRepository?: ReferralsRepository;
   gmailRepository?: GmailRepository;
@@ -85,6 +89,10 @@ export function createApp(options: CreateAppOptions = {}): Express {
     profileRepo,
     options.resumeStorage ?? localDiskResumeStorage,
   );
+  const publicProfileService = new PublicProfileService(
+    options.publicProfileRepository ?? prismaPublicProfileRepository,
+    profileRepo,
+  );
   const jobsService = new JobsService(jobsRepo, ocrEngine, urlFetcher);
   const referralsService = new ReferralsService(referralsRepo, ocrEngine);
   const outreachService = new OutreachService(
@@ -106,11 +114,13 @@ export function createApp(options: CreateAppOptions = {}): Express {
     createApiRouter({
       authService,
       profileService,
+      publicProfileService,
       jobsService,
       referralsService,
       gmailService,
       outreachService,
       requireAuth,
+      tokenConfig,
     }),
   );
 

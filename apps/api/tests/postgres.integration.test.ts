@@ -927,5 +927,103 @@ https://trackr-io.vercel.app/
         await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
       }
     });
+
+    it("persists PublicProfile, slug redirects, duplicate protection, opt-in privacy, and unpublish in real PostgreSQL", async () => {
+      const app = makeApp();
+      const emailPubA = `pg-pub-a-${runTag}@example.com`;
+      const emailPubB = `pg-pub-b-${runTag}@example.com`;
+      const slugOne = `pg-alice-${runTag.replace(/[^a-z0-9]/gi, "").toLowerCase()}`;
+      const slugTwo = `pg-alice-new-${runTag.replace(/[^a-z0-9]/gi, "").toLowerCase()}`;
+
+      const regA = await request(app).post("/api/auth/register").send({
+        name: "Portfolio Alice",
+        email: emailPubA,
+        password: "StrongPassword123",
+      });
+      const regB = await request(app).post("/api/auth/register").send({
+        name: "Portfolio Bob",
+        email: emailPubB,
+        password: "StrongPassword123",
+      });
+      const userAId = regA.body.user.id as string;
+      const userBId = regB.body.user.id as string;
+      const authA = { Authorization: `Bearer ${regA.body.accessToken as string}` };
+      const authB = { Authorization: `Bearer ${regB.body.accessToken as string}` };
+
+      try {
+        const proj = (
+          await request(app).post("/api/profile/projects").set(authA).send({
+            name: "Mitra Portfolio",
+            description: "Real DB project",
+            technologies: ["Next.js", "PostgreSQL"],
+            githubUrl: "https://github.com/alice/mitra",
+            projectUrl: "https://mitra.example.com",
+          })
+        ).body.project.id as string;
+
+        const save1 = await request(app)
+          .put("/api/public-profile/me")
+          .set(authA)
+          .send({
+            slug: slugOne,
+            headline: "Backend & Systems Engineer",
+            featuredProjectIds: [proj],
+            visibleSections: {
+              profileImage: false,
+              name: true,
+              headline: true,
+              about: false,
+              location: false,
+              skills: false,
+              education: false,
+              experience: false,
+              projects: true,
+              projectLinks: true,
+              professionalLinks: false,
+              resumeLink: false,
+              introVideo: false,
+              walkthroughVideos: false,
+              contactEmail: false,
+            },
+          });
+        expect(save1.status).toBe(200);
+        expect(save1.body.settings.isPublished).toBe(false);
+        expect((await request(app).get(`/api/public-profile/${slugOne}`)).status).toBe(404);
+
+        // Publish & verify unauthenticated access strips private email and DB IDs
+        expect((await request(app).post("/api/public-profile/publish").set(authA)).status).toBe(200);
+        const pubRes = await request(app).get(`/api/public-profile/${slugOne}`);
+        expect(pubRes.status).toBe(200);
+        expect(pubRes.body.portfolio.projects).toHaveLength(1);
+        expect(pubRes.body.portfolio.projects[0].featured).toBe(true);
+        expect(JSON.stringify(pubRes.body)).not.toContain(emailPubA);
+        expect(JSON.stringify(pubRes.body)).not.toContain(userAId);
+        expect(JSON.stringify(pubRes.body)).not.toContain('"id":');
+
+        // Bob cannot steal Alice's slug
+        expect(
+          (await request(app).put("/api/public-profile/me").set(authB).send({ slug: slugOne }))
+            .status,
+        ).toBe(409);
+
+        // Alice renames slug -> old slug redirects to new slug
+        expect(
+          (await request(app).put("/api/public-profile/me").set(authA).send({ slug: slugTwo }))
+            .status,
+        ).toBe(200);
+        const redirRes = await request(app).get(`/api/public-profile/${slugOne}`);
+        expect(redirRes.status).toBe(200);
+        expect(redirRes.body.redirectTo).toBe(slugTwo);
+
+        // Unpublish hides both active and redirected slug
+        expect((await request(app).post("/api/public-profile/unpublish").set(authA)).status).toBe(
+          200,
+        );
+        expect((await request(app).get(`/api/public-profile/${slugTwo}`)).status).toBe(404);
+        expect((await request(app).get(`/api/public-profile/${slugOne}`)).status).toBe(404);
+      } finally {
+        await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
+      }
+    });
   },
 );

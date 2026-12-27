@@ -6,6 +6,7 @@ import type {
   GmailRepository,
   JobsRepository,
   ProfileRepository,
+  PublicProfileRepository,
   ReferralsRepository,
 } from "./contracts.js";
 
@@ -577,6 +578,105 @@ export const prismaGmailRepository: GmailRepository = {
         recipientEmail: data.recipientEmail,
         subject: data.subject,
       },
+    });
+  },
+};
+
+export const prismaPublicProfileRepository: PublicProfileRepository = {
+  findByUserId(userId) {
+    return prisma.publicProfile.findUnique({ where: { userId } });
+  },
+
+  findBySlug(slug) {
+    return prisma.publicProfile.findUnique({ where: { slug } });
+  },
+
+  async findRedirectByOldSlug(oldSlug) {
+    const row = await prisma.publicProfileSlugRedirect.findUnique({
+      where: { oldSlug },
+      include: { publicProfile: true },
+    });
+    if (!row) return null;
+    const { publicProfile, ...redirect } = row;
+    return { redirect, target: publicProfile };
+  },
+
+  async upsert(userId, data, previousSlugToRedirect) {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const conflictingRedirect = await tx.publicProfileSlugRedirect.findUnique({
+          where: { oldSlug: data.slug },
+          include: { publicProfile: { select: { userId: true, isPublished: true } } },
+        });
+        if (conflictingRedirect) {
+          if (
+            conflictingRedirect.publicProfile.userId !== userId &&
+            conflictingRedirect.publicProfile.isPublished
+          ) {
+            throw new AppError(
+              409,
+              "CONFLICT",
+              "This username is reserved by an existing portfolio redirect",
+            );
+          }
+          await tx.publicProfileSlugRedirect.delete({ where: { id: conflictingRedirect.id } });
+        }
+
+        const saved = await tx.publicProfile.upsert({
+          where: { userId },
+          create: {
+            userId,
+            slug: data.slug,
+            isPublished: false,
+            allowIndexing: data.allowIndexing,
+            headline: data.headline,
+            about: data.about,
+            profileImage: data.profileImage,
+            contactEmail: data.contactEmail,
+            showContactEmail: data.showContactEmail,
+            showAvailability: data.showAvailability,
+            visibleSections: data.visibleSections as Prisma.InputJsonValue,
+            featuredProjectIds: data.featuredProjectIds,
+            hiddenProjectIds: data.hiddenProjectIds,
+            visibleLinkIds: data.visibleLinkIds,
+          },
+          update: {
+            slug: data.slug,
+            allowIndexing: data.allowIndexing,
+            headline: data.headline,
+            about: data.about,
+            profileImage: data.profileImage,
+            contactEmail: data.contactEmail,
+            showContactEmail: data.showContactEmail,
+            showAvailability: data.showAvailability,
+            visibleSections: data.visibleSections as Prisma.InputJsonValue,
+            featuredProjectIds: data.featuredProjectIds,
+            hiddenProjectIds: data.hiddenProjectIds,
+            visibleLinkIds: data.visibleLinkIds,
+          },
+        });
+
+        if (previousSlugToRedirect && previousSlugToRedirect !== data.slug) {
+          await tx.publicProfileSlugRedirect.upsert({
+            where: { oldSlug: previousSlugToRedirect },
+            create: { oldSlug: previousSlugToRedirect, publicProfileId: saved.id },
+            update: { publicProfileId: saved.id },
+          });
+        }
+
+        return saved;
+      });
+    } catch (error) {
+      handleUniqueViolation(error, "This username is already taken");
+    }
+  },
+
+  async setPublished(userId, isPublished) {
+    const existing = await prisma.publicProfile.findUnique({ where: { userId } });
+    if (!existing) return null;
+    return prisma.publicProfile.update({
+      where: { userId },
+      data: { isPublished },
     });
   },
 };

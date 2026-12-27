@@ -76,6 +76,7 @@ model User {
   resumes          Resume[]
   profileMedia     ProfileMedia[]
   professionalLinks ProfessionalLink[]
+  publicProfile    PublicProfile?
   jobs             Job[]
   referralContacts ReferralContact[]
   gmailConnection  GmailConnection?
@@ -205,6 +206,42 @@ model ProfessionalLink {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, sortOrder])
+}
+
+model PublicProfile {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  slug               String   @unique
+  isPublished        Boolean  @default(false)
+  allowIndexing      Boolean  @default(true)
+  headline           String?
+  about              String?
+  profileImage       String?
+  contactEmail       String?
+  showContactEmail   Boolean  @default(false)
+  showAvailability   Boolean  @default(false)
+  visibleSections    Json
+  featuredProjectIds String[] @default([])
+  hiddenProjectIds   String[] @default([])
+  visibleLinkIds     String[] @default([])
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user          User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  slugRedirects PublicProfileSlugRedirect[]
+
+  @@index([slug])
+}
+
+model PublicProfileSlugRedirect {
+  id              String   @id @default(cuid())
+  oldSlug         String   @unique
+  publicProfileId String
+  createdAt       DateTime @default(now())
+
+  publicProfile PublicProfile @relation(fields: [publicProfileId], references: [id], onDelete: Cascade)
+
+  @@index([publicProfileId])
 }
 
 model Job {

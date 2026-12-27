@@ -19,6 +19,13 @@ import {
   runSingleFlightRefresh,
 } from "../src/lib/single-flight-refresh";
 import { DEFAULT_SEARCH_DEBOUNCE_MS } from "../src/hooks/use-debounced-value";
+import {
+  buildPortfolioMetadataModel,
+  buildPortfolioShareUrls,
+  formatPortfolioDateRange,
+  groupSkillsByCategory,
+  resolveVideoEmbed,
+} from "../src/lib/portfolio-utils";
 import { activityService } from "../src/services/activity.service";
 
 function startStubServer(
@@ -576,5 +583,117 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
     expect(addRefSrc).not.toContain("Tesseract OCR");
     expect(authShellSrc).not.toContain("JWT");
     expect(authShellSrc).not.toContain("HttpOnly");
+  });
+
+  it("public portfolio helpers generate safe embeds, grouped skills, SEO metadata, and share links while keeping opt-in privacy", () => {
+    // Skill grouping uses only user-provided skills
+    const grouped = groupSkillsByCategory([
+      "TypeScript",
+      "React.js",
+      "Node.js",
+      "PostgreSQL",
+      "LangGraph",
+      "Docker",
+      "typescript",
+    ]);
+    expect(grouped.find((g) => g.category === "Languages")?.items).toEqual(["TypeScript"]);
+    expect(grouped.find((g) => g.category === "Frontend")?.items).toEqual(["React.js"]);
+    expect(grouped.find((g) => g.category === "Backend")?.items).toEqual(["Node.js"]);
+    expect(grouped.find((g) => g.category === "Databases")?.items).toEqual(["PostgreSQL"]);
+    expect(grouped.find((g) => g.category === "AI & GenAI")?.items).toEqual(["LangGraph"]);
+    expect(grouped.find((g) => g.category === "Tools & DevOps")?.items).toEqual(["Docker"]);
+
+    // Safe video embed parsing
+    expect(resolveVideoEmbed("https://www.youtube.com/watch?v=dQw4w9WgXcQ")?.src).toBe(
+      "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+    );
+    expect(resolveVideoEmbed("https://vimeo.com/123456789")?.src).toBe(
+      "https://player.vimeo.com/video/123456789",
+    );
+    expect(resolveVideoEmbed("https://www.loom.com/share/1234567890abcdef12345678")?.src).toBe(
+      "https://www.loom.com/embed/1234567890abcdef12345678",
+    );
+    expect(
+      resolveVideoEmbed("https://res.cloudinary.com/demo/video/upload/sample.mp4")?.kind,
+    ).toBe("video");
+    expect(resolveVideoEmbed("javascript:alert(1)")).toBeNull();
+
+    // UTC-safe date range formatting
+    expect(
+      formatPortfolioDateRange("2023-06-01T00:00:00.000Z", "2023-08-01T00:00:00.000Z"),
+    ).toBe("Jun 2023 — Aug 2023");
+
+    // Share links encode URL cleanly
+    const shares = buildPortfolioShareUrls("https://mitra.example/u/alice-dev", "Alice Dev");
+    expect(shares.linkedin).toContain(encodeURIComponent("https://mitra.example/u/alice-dev"));
+    expect(shares.whatsapp).toContain(encodeURIComponent("https://mitra.example/u/alice-dev"));
+
+    // Dynamic SEO & indexing metadata
+    const metaIndexable = buildPortfolioMetadataModel(
+      {
+        slug: "alice-dev",
+        allowIndexing: true,
+        name: "Alice Dev",
+        headline: "Backend Engineer",
+        about: "Builds reliable distributed APIs.",
+        profileImage: "https://cdn.example/alice.jpg",
+        location: null,
+        availability: null,
+        contactEmail: null,
+        skills: ["TypeScript"],
+        experience: [],
+        education: [],
+        projects: [],
+        links: [],
+        resumeLink: null,
+        videos: [],
+      },
+      "https://mitra.example",
+    );
+    expect(metaIndexable.title).toBe("Alice Dev — Backend Engineer");
+    expect(metaIndexable.canonicalUrl).toBe("https://mitra.example/u/alice-dev");
+    expect(metaIndexable.robots).toEqual({ index: true, follow: true });
+
+    const metaNoIndex = buildPortfolioMetadataModel(
+      {
+        slug: "alice-dev",
+        allowIndexing: false,
+        name: "Alice Dev",
+        headline: null,
+        about: null,
+        profileImage: null,
+        location: null,
+        availability: null,
+        contactEmail: null,
+        skills: [],
+        experience: [],
+        education: [],
+        projects: [],
+        links: [],
+        resumeLink: null,
+        videos: [],
+      },
+      null,
+    );
+    expect(metaNoIndex.robots).toEqual({ index: false, follow: false });
+
+    // Source verification: SSR & private preview reuse PublicPortfolioView with zero private email fallback
+    const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, rel), "utf8");
+    const publicPageSrc = read("../src/app/u/[slug]/page.tsx");
+    const previewPageSrc = read("../src/app/(app)/profile/preview/page.tsx");
+    const portfolioViewSrc = read("../src/components/portfolio/public-portfolio-view.tsx");
+    const portfolioCardSrc = read("../src/components/features/profile/public-portfolio-card.tsx");
+
+    expect(publicPageSrc).toContain("PublicPortfolioView");
+    expect(publicPageSrc).toContain("generateMetadata");
+    expect(publicPageSrc).toContain("redirect(");
+    expect(publicPageSrc).toContain("notFound()");
+    expect(previewPageSrc).toContain("PublicPortfolioView");
+    expect(previewPageSrc).toContain("Preview as owner");
+    expect(previewPageSrc).toContain("View public version");
+    expect(portfolioViewSrc).toContain("Built with Mitra");
+    expect(portfolioViewSrc).toContain('rel="noopener noreferrer"');
+    expect(portfolioViewSrc).not.toContain("user.email");
+    expect(portfolioCardSrc).not.toContain("user.email");
   });
 });

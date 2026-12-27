@@ -13,6 +13,9 @@ import type {
   ProfessionalLinkEntity,
   ProfileRepository,
   ProjectEntity,
+  PublicProfileEntity,
+  PublicProfileRepository,
+  PublicProfileSlugRedirectEntity,
   ReferralContactEntity,
   ReferralsRepository,
   RefreshTokenEntity,
@@ -42,6 +45,8 @@ export function createInMemoryStores() {
   const referralContacts: ReferralContactEntity[] = [];
   const gmailConnections: GmailConnectionEntity[] = [];
   const gmailLogs: GmailMessageLogEntity[] = [];
+  const publicProfiles: PublicProfileEntity[] = [];
+  const publicProfileRedirects: PublicProfileSlugRedirectEntity[] = [];
 
   const authRepository: AuthRepository = {
     async findUserByEmail(email) {
@@ -594,6 +599,109 @@ export function createInMemoryStores() {
     },
   };
 
+  const publicProfileRepository: PublicProfileRepository = {
+    async findByUserId(userId) {
+      return publicProfiles.find((p) => p.userId === userId) ?? null;
+    },
+    async findBySlug(slug) {
+      return publicProfiles.find((p) => p.slug === slug) ?? null;
+    },
+    async findRedirectByOldSlug(oldSlug) {
+      const redirect = publicProfileRedirects.find((r) => r.oldSlug === oldSlug);
+      if (!redirect) return null;
+      const target = publicProfiles.find((p) => p.id === redirect.publicProfileId);
+      if (!target) return null;
+      return { redirect, target };
+    },
+    async upsert(userId, data, previousSlugToRedirect) {
+      const duplicate = publicProfiles.find((p) => p.slug === data.slug && p.userId !== userId);
+      if (duplicate) {
+        throw new AppError(409, "CONFLICT", "This username is already taken");
+      }
+
+      const redirectIdx = publicProfileRedirects.findIndex((r) => r.oldSlug === data.slug);
+      if (redirectIdx !== -1) {
+        const target = publicProfiles.find(
+          (p) => p.id === publicProfileRedirects[redirectIdx]!.publicProfileId,
+        );
+        if (target && target.userId !== userId && target.isPublished) {
+          throw new AppError(
+            409,
+            "CONFLICT",
+            "This username is reserved by an existing portfolio redirect",
+          );
+        }
+        publicProfileRedirects.splice(redirectIdx, 1);
+      }
+
+      const now = new Date();
+      let saved = publicProfiles.find((p) => p.userId === userId);
+      if (!saved) {
+        saved = {
+          id: id("pub"),
+          userId,
+          slug: data.slug,
+          isPublished: false,
+          allowIndexing: data.allowIndexing,
+          headline: data.headline,
+          about: data.about,
+          profileImage: data.profileImage,
+          contactEmail: data.contactEmail,
+          showContactEmail: data.showContactEmail,
+          showAvailability: data.showAvailability,
+          visibleSections: { ...data.visibleSections },
+          featuredProjectIds: [...data.featuredProjectIds],
+          hiddenProjectIds: [...data.hiddenProjectIds],
+          visibleLinkIds: [...data.visibleLinkIds],
+          createdAt: now,
+          updatedAt: now,
+        };
+        publicProfiles.push(saved);
+      } else {
+        Object.assign(saved, {
+          slug: data.slug,
+          allowIndexing: data.allowIndexing,
+          headline: data.headline,
+          about: data.about,
+          profileImage: data.profileImage,
+          contactEmail: data.contactEmail,
+          showContactEmail: data.showContactEmail,
+          showAvailability: data.showAvailability,
+          visibleSections: { ...data.visibleSections },
+          featuredProjectIds: [...data.featuredProjectIds],
+          hiddenProjectIds: [...data.hiddenProjectIds],
+          visibleLinkIds: [...data.visibleLinkIds],
+          updatedAt: now,
+        });
+      }
+
+      if (previousSlugToRedirect && previousSlugToRedirect !== data.slug) {
+        const existingRedirect = publicProfileRedirects.find(
+          (r) => r.oldSlug === previousSlugToRedirect,
+        );
+        if (existingRedirect) {
+          existingRedirect.publicProfileId = saved.id;
+        } else {
+          publicProfileRedirects.push({
+            id: id("pred"),
+            oldSlug: previousSlugToRedirect,
+            publicProfileId: saved.id,
+            createdAt: now,
+          });
+        }
+      }
+
+      return saved;
+    },
+    async setPublished(userId, isPublished) {
+      const existing = publicProfiles.find((p) => p.userId === userId);
+      if (!existing) return null;
+      existing.isPublished = isPublished;
+      existing.updatedAt = new Date();
+      return existing;
+    },
+  };
+
   return {
     users,
     refreshTokens,
@@ -601,10 +709,13 @@ export function createInMemoryStores() {
     referralContacts,
     gmailConnections,
     gmailLogs,
+    publicProfiles,
+    publicProfileRedirects,
     authRepository,
     profileRepository,
     jobsRepository,
     referralsRepository,
     gmailRepository,
+    publicProfileRepository,
   };
 }

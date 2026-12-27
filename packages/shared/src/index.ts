@@ -5,4 +5,5 @@ export * from "./schemas/job.schema.js";
 export * from "./schemas/referral.schema.js";
 export * from "./schemas/gmail.schema.js";
 export * from "./schemas/outreach.schema.js";
+export * from "./schemas/publicProfile.schema.js";
 export * from "./types/api.js";

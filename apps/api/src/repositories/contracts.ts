@@ -391,3 +391,60 @@ export interface GmailRepository {
     subject: string;
   }): Promise<GmailMessageLogEntity>;
 }
+
+export interface PublicProfileEntity {
+  id: string;
+  userId: string;
+  slug: string;
+  isPublished: boolean;
+  allowIndexing: boolean;
+  headline: string | null;
+  about: string | null;
+  profileImage: string | null;
+  contactEmail: string | null;
+  showContactEmail: boolean;
+  showAvailability: boolean;
+  visibleSections: unknown;
+  featuredProjectIds: string[];
+  hiddenProjectIds: string[];
+  visibleLinkIds: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface PublicProfileSlugRedirectEntity {
+  id: string;
+  oldSlug: string;
+  publicProfileId: string;
+  createdAt: Date;
+}
+
+export interface UpsertPublicProfileData {
+  slug: string;
+  allowIndexing: boolean;
+  headline: string | null;
+  about: string | null;
+  profileImage: string | null;
+  contactEmail: string | null;
+  showContactEmail: boolean;
+  showAvailability: boolean;
+  visibleSections: Record<string, boolean>;
+  featuredProjectIds: string[];
+  hiddenProjectIds: string[];
+  visibleLinkIds: string[];
+}
+
+export interface PublicProfileRepository {
+  findByUserId(userId: string): Promise<PublicProfileEntity | null>;
+  findBySlug(slug: string): Promise<PublicProfileEntity | null>;
+  findRedirectByOldSlug(oldSlug: string): Promise<{
+    redirect: PublicProfileSlugRedirectEntity;
+    target: PublicProfileEntity;
+  } | null>;
+  upsert(
+    userId: string,
+    data: UpsertPublicProfileData,
+    previousSlugToRedirect?: string | null,
+  ): Promise<PublicProfileEntity>;
+  setPublished(userId: string, isPublished: boolean): Promise<PublicProfileEntity | null>;
+}

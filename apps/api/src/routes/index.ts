@@ -10,17 +10,22 @@ import { createOutreachRouter } from "../modules/outreach/outreach.routes.js";
 import type { OutreachService } from "../modules/outreach/outreach.service.js";
 import { createProfileRouter } from "../modules/profile/profile.routes.js";
 import type { ProfileService } from "../modules/profile/profile.service.js";
+import { createPublicProfileRouter } from "../modules/publicProfile/publicProfile.routes.js";
+import type { PublicProfileService } from "../modules/publicProfile/publicProfile.service.js";
 import { createReferralsRouter } from "../modules/referrals/referrals.routes.js";
 import type { ReferralsService } from "../modules/referrals/referrals.service.js";
+import type { TokenConfig } from "../utils/authCrypto.js";
 
 export interface ApiRouterDeps {
   authService: AuthService;
   profileService: ProfileService;
+  publicProfileService: PublicProfileService;
   jobsService: JobsService;
   referralsService: ReferralsService;
   gmailService: GmailService;
   outreachService: OutreachService;
   requireAuth: RequestHandler;
+  tokenConfig: TokenConfig;
 }
 
 export function createApiRouter(deps: ApiRouterDeps): Router {
@@ -29,6 +34,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   router.use("/health", healthRouter);
   router.use("/auth", createAuthRouter(deps.authService, deps.requireAuth));
   router.use("/profile", createProfileRouter(deps.profileService, deps.requireAuth));
+  router.use(
+    "/public-profile",
+    createPublicProfileRouter(deps.publicProfileService, deps.requireAuth, deps.tokenConfig),
+  );
   router.use("/jobs", createJobsRouter(deps.jobsService, deps.requireAuth));
   router.use("/referrals", createReferralsRouter(deps.referralsService, deps.requireAuth));
   router.use("/gmail", createGmailRouter(deps.gmailService, deps.requireAuth));

@@ -28,6 +28,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ProfessionalLinksCard } from "@/components/features/profile/professional-links-card";
 import { ProfileReview } from "@/components/features/profile/profile-review";
+import { PublicPortfolioCard } from "@/components/features/profile/public-portfolio-card";
 import { ErrorState } from "@/components/shared/error-state";
 import { FileDropzone } from "@/components/shared/file-dropzone";
 import { ListSkeleton } from "@/components/shared/loading-state";
@@ -784,6 +785,9 @@ export function ProfileView() {
           )}
         </CardContent>
       </Card>
+
+      {/* Public Portfolio */}
+      <PublicPortfolioCard profile={data} />
 
       <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList>

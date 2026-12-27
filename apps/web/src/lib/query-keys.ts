@@ -12,6 +12,11 @@ export const queryKeys = {
   profile: {
     current: ["profile", "current"] as const,
   },
+  publicProfile: {
+    me: ["public-profile", "me"] as const,
+    preview: ["public-profile", "preview"] as const,
+    checkSlug: (slug: string) => ["public-profile", "check-slug", slug] as const,
+  },
   gmail: {
     status: ["gmail", "status"] as const,
     logs: ["gmail", "logs"] as const,
