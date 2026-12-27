@@ -1,0 +1,522 @@
+import { JOB_STATUS_VALUES, type JobStatus } from "@applyflow/shared";
+import crypto from "node:crypto";
+import type {
+  AuthRepository,
+  EducationEntity,
+  ExperienceEntity,
+  GmailConnectionEntity,
+  GmailMessageLogEntity,
+  GmailRepository,
+  JobEntity,
+  JobsRepository,
+  ProfileMediaEntity,
+  ProfileRepository,
+  ProjectEntity,
+  ReferralContactEntity,
+  ReferralsRepository,
+  RefreshTokenEntity,
+  ResumeEntity,
+  SkillEntity,
+  UserEntity,
+  UserProfileEntity,
+} from "../src/repositories/contracts.js";
+import { AppError } from "../src/utils/appError.js";
+
+function id(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
+}
+
+export function createInMemoryStores() {
+  const users: UserEntity[] = [];
+  const refreshTokens: RefreshTokenEntity[] = [];
+  const profiles: UserProfileEntity[] = [];
+  const skills: SkillEntity[] = [];
+  const educations: EducationEntity[] = [];
+  const projects: ProjectEntity[] = [];
+  const experiences: ExperienceEntity[] = [];
+  const resumes: ResumeEntity[] = [];
+  const media: ProfileMediaEntity[] = [];
+  const jobs: JobEntity[] = [];
+  const referralContacts: ReferralContactEntity[] = [];
+  const gmailConnections: GmailConnectionEntity[] = [];
+  const gmailLogs: GmailMessageLogEntity[] = [];
+
+  const authRepository: AuthRepository = {
+    async findUserByEmail(email) {
+      return users.find((u) => u.email === email.toLowerCase()) ?? null;
+    },
+    async findUserById(userId) {
+      return users.find((u) => u.id === userId) ?? null;
+    },
+    async findUserByGoogleId(googleId) {
+      return users.find((u) => u.googleId === googleId) ?? null;
+    },
+    async findUserByGoogleIdOrEmail(googleId, email) {
+      const normalized = email.toLowerCase();
+      return users.find((u) => u.googleId === googleId) ?? users.find((u) => u.email === normalized) ?? null;
+    },
+    async createUser(input) {
+      if (users.some((u) => u.email === input.email.toLowerCase())) {
+        throw new AppError(409, "CONFLICT", "An account with this email already exists");
+      }
+      const now = new Date();
+      const user: UserEntity = {
+        id: id("usr"),
+        name: input.name,
+        email: input.email.toLowerCase(),
+        passwordHash: input.passwordHash,
+        authProvider: input.authProvider,
+        googleId: input.googleId ?? null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      users.push(user);
+      profiles.push({
+        id: id("prf"),
+        userId: user.id,
+        summary: "",
+        createdAt: now,
+        updatedAt: now,
+      });
+      return user;
+    },
+    async storeRefreshToken(input) {
+      const record: RefreshTokenEntity = {
+        id: id("rft"),
+        userId: input.userId,
+        tokenHash: input.tokenHash,
+        expiresAt: input.expiresAt,
+        revokedAt: null,
+        replacedByTokenHash: null,
+        createdAt: new Date(),
+      };
+      refreshTokens.push(record);
+      return record;
+    },
+    async findRefreshTokenByHash(tokenHash) {
+      return refreshTokens.find((t) => t.tokenHash === tokenHash) ?? null;
+    },
+    async rotateRefreshToken(input) {
+      const record = refreshTokens.find((t) => t.tokenHash === input.currentTokenHash);
+      if (!record || record.userId !== input.expectedUserId) {
+        return { status: "not_found" };
+      }
+
+      if (record.revokedAt) {
+        for (const token of refreshTokens) {
+          if (token.userId === record.userId && !token.revokedAt) {
+            token.revokedAt = new Date();
+          }
+        }
+        return { status: "reused", userId: record.userId };
+      }
+
+      if (record.expiresAt.getTime() <= Date.now()) {
+        record.revokedAt = new Date();
+        return { status: "expired", userId: record.userId };
+      }
+
+      // Synchronous claim in single-threaded JS mirrors Prisma conditional updateMany.
+      record.revokedAt = new Date();
+      record.replacedByTokenHash = input.nextTokenHash;
+      refreshTokens.push({
+        id: id("rft"),
+        userId: record.userId,
+        tokenHash: input.nextTokenHash,
+        expiresAt: input.nextExpiresAt,
+        revokedAt: null,
+        replacedByTokenHash: null,
+        createdAt: new Date(),
+      });
+      return { status: "rotated" };
+    },
+    async revokeRefreshToken(tokenHash, replacedByTokenHash) {
+      const record = refreshTokens.find((t) => t.tokenHash === tokenHash && !t.revokedAt);
+      if (record) {
+        record.revokedAt = new Date();
+        record.replacedByTokenHash = replacedByTokenHash ?? null;
+      }
+    },
+    async revokeAllUserRefreshTokens(userId) {
+      for (const token of refreshTokens) {
+        if (token.userId === userId && !token.revokedAt) {
+          token.revokedAt = new Date();
+        }
+      }
+    },
+  };
+
+  const profileRepository: ProfileRepository = {
+    async getFullProfile(userId) {
+      const user = users.find((u) => u.id === userId);
+      if (!user) return null;
+      const userResumes = resumes
+        .filter((r) => r.userId === userId)
+        .sort((a, b) => b.uploadedAt.getTime() - a.uploadedAt.getTime());
+
+      return {
+        user,
+        profile: profiles.find((p) => p.userId === userId) ?? null,
+        skills: skills.filter((s) => s.userId === userId),
+        education: educations.filter((e) => e.userId === userId),
+        projects: projects.filter((p) => p.userId === userId),
+        experience: experiences.filter((e) => e.userId === userId),
+        resume: userResumes[0] ?? null,
+        media: media.filter((m) => m.userId === userId),
+      };
+    },
+    async upsertProfile(userId, summary, name) {
+      const user = users.find((u) => u.id === userId);
+      if (!user) throw new Error("User not found");
+      if (name) {
+        user.name = name;
+        user.updatedAt = new Date();
+      }
+      let profile = profiles.find((p) => p.userId === userId);
+      if (!profile) {
+        profile = {
+          id: id("prf"),
+          userId,
+          summary,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        profiles.push(profile);
+      } else {
+        profile.summary = summary;
+        profile.updatedAt = new Date();
+      }
+      return { user, profile };
+    },
+
+    async listSkills(userId) {
+      return skills.filter((s) => s.userId === userId);
+    },
+    async createSkill(userId, name) {
+      if (skills.some((s) => s.userId === userId && s.name === name)) {
+        throw new AppError(409, "CONFLICT", "Skill already exists in your profile");
+      }
+      const skill: SkillEntity = { id: id("skl"), userId, name };
+      skills.push(skill);
+      return skill;
+    },
+    async updateSkill(userId, skillId, name) {
+      const skill = skills.find((s) => s.id === skillId && s.userId === userId);
+      if (!skill) return null;
+      if (skills.some((s) => s.userId === userId && s.name === name && s.id !== skillId)) {
+        throw new AppError(409, "CONFLICT", "Skill already exists in your profile");
+      }
+      skill.name = name;
+      return skill;
+    },
+    async deleteSkill(userId, skillId) {
+      const idx = skills.findIndex((s) => s.id === skillId && s.userId === userId);
+      if (idx === -1) return false;
+      skills.splice(idx, 1);
+      return true;
+    },
+
+    async listEducation(userId) {
+      return educations.filter((e) => e.userId === userId);
+    },
+    async createEducation(userId, data) {
+      const item: EducationEntity = { id: id("edu"), userId, ...data };
+      educations.push(item);
+      return item;
+    },
+    async updateEducation(userId, eduId, data) {
+      const item = educations.find((e) => e.id === eduId && e.userId === userId);
+      if (!item) return null;
+      Object.assign(item, data);
+      return item;
+    },
+    async deleteEducation(userId, eduId) {
+      const idx = educations.findIndex((e) => e.id === eduId && e.userId === userId);
+      if (idx === -1) return false;
+      educations.splice(idx, 1);
+      return true;
+    },
+
+    async listProjects(userId) {
+      return projects.filter((p) => p.userId === userId);
+    },
+    async createProject(userId, data) {
+      const item: ProjectEntity = { id: id("prj"), userId, ...data };
+      projects.push(item);
+      return item;
+    },
+    async updateProject(userId, projId, data) {
+      const item = projects.find((p) => p.id === projId && p.userId === userId);
+      if (!item) return null;
+      Object.assign(item, data);
+      return item;
+    },
+    async deleteProject(userId, projId) {
+      const idx = projects.findIndex((p) => p.id === projId && p.userId === userId);
+      if (idx === -1) return false;
+      projects.splice(idx, 1);
+      return true;
+    },
+
+    async listExperience(userId) {
+      return experiences.filter((e) => e.userId === userId);
+    },
+    async createExperience(userId, data) {
+      const item: ExperienceEntity = { id: id("exp"), userId, ...data };
+      experiences.push(item);
+      return item;
+    },
+    async updateExperience(userId, expId, data) {
+      const item = experiences.find((e) => e.id === expId && e.userId === userId);
+      if (!item) return null;
+      Object.assign(item, data);
+      return item;
+    },
+    async deleteExperience(userId, expId) {
+      const idx = experiences.findIndex((e) => e.id === expId && e.userId === userId);
+      if (idx === -1) return false;
+      experiences.splice(idx, 1);
+      return true;
+    },
+
+    async getLatestResume(userId) {
+      const sorted = resumes
+        .filter((r) => r.userId === userId)
+        .sort((a, b) => b.uploadedAt.getTime() - a.uploadedAt.getTime());
+      return sorted[0] ?? null;
+    },
+    async saveResume(userId, input) {
+      const resume: ResumeEntity = {
+        id: id("res"),
+        userId,
+        fileUrl: input.fileUrl,
+        extractedText: input.extractedText,
+        uploadedAt: new Date(),
+      };
+      resumes.push(resume);
+      return resume;
+    },
+
+    async listMedia(userId) {
+      return media.filter((m) => m.userId === userId);
+    },
+    async createMedia(userId, input) {
+      const item: ProfileMediaEntity = { id: id("med"), userId, ...input };
+      media.push(item);
+      return item;
+    },
+    async deleteMedia(userId, mediaId) {
+      const idx = media.findIndex((m) => m.id === mediaId && m.userId === userId);
+      if (idx === -1) return false;
+      media.splice(idx, 1);
+      return true;
+    },
+  };
+
+  const jobsRepository: JobsRepository = {
+    async create(userId, data) {
+      const now = new Date();
+      const job: JobEntity = {
+        id: id("job"),
+        userId,
+        ...data,
+        createdAt: now,
+        updatedAt: now,
+      };
+      jobs.push(job);
+      return job;
+    },
+    async list(userId, params) {
+      const userJobs = jobs.filter((j) => j.userId === userId);
+      const statusCounts = JOB_STATUS_VALUES.reduce(
+        (acc, status) => {
+          acc[status] = 0;
+          return acc;
+        },
+        {} as Record<JobStatus, number>,
+      );
+      for (const j of userJobs) {
+        statusCounts[j.status] += 1;
+      }
+
+      const search = params.search?.trim().toLowerCase();
+      let filtered = userJobs.filter((j) => {
+        if (params.status && j.status !== params.status) return false;
+        if (
+          search &&
+          !j.company.toLowerCase().includes(search) &&
+          !j.role.toLowerCase().includes(search)
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      filtered = filtered.sort((a, b) =>
+        params.sort === "oldest"
+          ? a.createdAt.getTime() - b.createdAt.getTime()
+          : b.createdAt.getTime() - a.createdAt.getTime(),
+      );
+
+      const start = (params.page - 1) * params.limit;
+      return {
+        jobs: filtered.slice(start, start + params.limit),
+        total: filtered.length,
+        statusCounts,
+      };
+    },
+    async findById(userId, jobId) {
+      return jobs.find((j) => j.id === jobId && j.userId === userId) ?? null;
+    },
+    async update(userId, jobId, data) {
+      const job = jobs.find((j) => j.id === jobId && j.userId === userId);
+      if (!job) return null;
+      Object.assign(job, data, { updatedAt: new Date() });
+      return job;
+    },
+    async delete(userId, jobId) {
+      const idx = jobs.findIndex((j) => j.id === jobId && j.userId === userId);
+      if (idx === -1) return false;
+      jobs.splice(idx, 1);
+      return true;
+    },
+  };
+
+  const referralsRepository: ReferralsRepository = {
+    async create(userId, data) {
+      const now = new Date();
+      const contact: ReferralContactEntity = {
+        id: id("ref"),
+        userId,
+        ...data,
+        createdAt: now,
+        updatedAt: now,
+      };
+      referralContacts.push(contact);
+      return contact;
+    },
+    async list(userId, params) {
+      const userContacts = referralContacts.filter((c) => c.userId === userId);
+      const companies = Array.from(new Set(userContacts.map((c) => c.company))).sort((a, b) =>
+        a.localeCompare(b),
+      );
+
+      const search = params.search?.trim().toLowerCase();
+      const companyFilter = params.company?.trim().toLowerCase();
+
+      const filtered = userContacts
+        .filter((c) => {
+          if (companyFilter && c.company.toLowerCase() !== companyFilter) return false;
+          if (search) {
+            const matchesName = c.name.toLowerCase().includes(search);
+            const matchesCompany = c.company.toLowerCase().includes(search);
+            const matchesDesignation = (c.designation ?? "").toLowerCase().includes(search);
+            if (!matchesName && !matchesCompany && !matchesDesignation) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+      const start = (params.page - 1) * params.limit;
+      return {
+        referrals: filtered.slice(start, start + params.limit),
+        companies,
+        total: filtered.length,
+      };
+    },
+    async findById(userId, refId) {
+      return referralContacts.find((c) => c.id === refId && c.userId === userId) ?? null;
+    },
+    async findAllForDuplicateCheck(userId) {
+      return referralContacts.filter((c) => c.userId === userId);
+    },
+    async update(userId, refId, data) {
+      const contact = referralContacts.find((c) => c.id === refId && c.userId === userId);
+      if (!contact) return null;
+      Object.assign(contact, data, { updatedAt: new Date() });
+      return contact;
+    },
+    async delete(userId, refId) {
+      const idx = referralContacts.findIndex((c) => c.id === refId && c.userId === userId);
+      if (idx === -1) return false;
+      referralContacts.splice(idx, 1);
+      return true;
+    },
+  };
+
+  const gmailRepository: GmailRepository = {
+    async findByUserId(userId) {
+      return gmailConnections.find((g) => g.userId === userId) ?? null;
+    },
+    async upsert(userId, data) {
+      const now = new Date();
+      const existing = gmailConnections.find((g) => g.userId === userId);
+      if (existing) {
+        existing.gmailEmail = data.gmailEmail;
+        existing.accessTokenEncrypted = data.accessTokenEncrypted;
+        if (data.refreshTokenEncrypted !== null) {
+          existing.refreshTokenEncrypted = data.refreshTokenEncrypted;
+        }
+        existing.scope = data.scope;
+        existing.tokenExpiresAt = data.tokenExpiresAt;
+        existing.updatedAt = now;
+        return existing;
+      }
+      const created: GmailConnectionEntity = {
+        id: id("gml"),
+        userId,
+        ...data,
+        connectedAt: now,
+        updatedAt: now,
+      };
+      gmailConnections.push(created);
+      return created;
+    },
+    async deleteByUserId(userId) {
+      const idx = gmailConnections.findIndex((g) => g.userId === userId);
+      if (idx === -1) return false;
+      gmailConnections.splice(idx, 1);
+      return true;
+    },
+    async findLogByIdempotencyKey(userId, idempotencyKey) {
+      return (
+        gmailLogs.find((l) => l.userId === userId && l.idempotencyKey === idempotencyKey) ?? null
+      );
+    },
+    async listLogs(userId, limit = 50) {
+      return gmailLogs
+        .filter((l) => l.userId === userId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .slice(0, Math.min(Math.max(limit, 1), 100));
+    },
+    async createLog(data) {
+      const record: GmailMessageLogEntity = {
+        id: id("gmlog"),
+        userId: data.userId,
+        action: data.action,
+        idempotencyKey: data.idempotencyKey ?? null,
+        gmailDraftId: data.gmailDraftId ?? null,
+        gmailMessageId: data.gmailMessageId ?? null,
+        recipientEmail: data.recipientEmail,
+        subject: data.subject,
+        createdAt: new Date(),
+      };
+      gmailLogs.push(record);
+      return record;
+    },
+  };
+
+  return {
+    users,
+    refreshTokens,
+    jobs,
+    referralContacts,
+    gmailConnections,
+    gmailLogs,
+    authRepository,
+    profileRepository,
+    jobsRepository,
+    referralsRepository,
+    gmailRepository,
+  };
+}

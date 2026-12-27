@@ -1,0 +1,337 @@
+import type {
+  AuthProvider,
+  DuplicateMatchReason,
+  JobSourceType,
+  JobStatus,
+  ProfileMediaType,
+  ReferralSourceType,
+} from "@applyflow/shared";
+
+export interface UserEntity {
+  id: string;
+  name: string;
+  email: string;
+  passwordHash: string | null;
+  authProvider: AuthProvider;
+  googleId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface RefreshTokenEntity {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  replacedByTokenHash: string | null;
+  createdAt: Date;
+}
+
+export interface UserProfileEntity {
+  id: string;
+  userId: string;
+  summary: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SkillEntity {
+  id: string;
+  userId: string;
+  name: string;
+}
+
+export interface EducationEntity {
+  id: string;
+  userId: string;
+  institution: string;
+  degree: string;
+  fieldOfStudy: string;
+  startDate: Date | null;
+  endDate: Date | null;
+  description: string | null;
+}
+
+export interface ProjectEntity {
+  id: string;
+  userId: string;
+  name: string;
+  description: string;
+  technologies: string[];
+  projectUrl: string | null;
+  githubUrl: string | null;
+}
+
+export interface ExperienceEntity {
+  id: string;
+  userId: string;
+  company: string;
+  designation: string;
+  description: string;
+  startDate: Date | null;
+  endDate: Date | null;
+}
+
+export interface ResumeEntity {
+  id: string;
+  userId: string;
+  fileUrl: string;
+  extractedText: string;
+  uploadedAt: Date;
+}
+
+export interface ProfileMediaEntity {
+  id: string;
+  userId: string;
+  type: ProfileMediaType;
+  title: string;
+  mediaUrl: string;
+}
+
+export interface JobEntity {
+  id: string;
+  userId: string;
+  company: string;
+  role: string;
+  description: string;
+  location: string | null;
+  employmentType: string | null;
+  experienceLevel: string | null;
+  salaryRange: string | null;
+  jobUrl: string | null;
+  sourceType: JobSourceType;
+  status: JobStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ReferralContactEntity {
+  id: string;
+  userId: string;
+  name: string;
+  company: string;
+  designation: string | null;
+  email: string | null;
+  linkedinUrl: string | null;
+  notes: string | null;
+  sourceType: ReferralSourceType;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface GmailConnectionEntity {
+  id: string;
+  userId: string;
+  gmailEmail: string;
+  accessTokenEncrypted: string;
+  refreshTokenEncrypted: string | null;
+  scope: string;
+  tokenExpiresAt: Date | null;
+  connectedAt: Date;
+  updatedAt: Date;
+}
+
+export interface GmailMessageLogEntity {
+  id: string;
+  userId: string;
+  action: "DRAFT" | "SENT";
+  idempotencyKey: string | null;
+  gmailDraftId: string | null;
+  gmailMessageId: string | null;
+  recipientEmail: string;
+  subject: string;
+  createdAt: Date;
+}
+
+export type RefreshRotationResult =
+  | { status: "rotated" }
+  | { status: "not_found" }
+  | { status: "reused"; userId: string }
+  | { status: "expired"; userId: string };
+
+export interface AuthRepository {
+  findUserByEmail(email: string): Promise<UserEntity | null>;
+  findUserById(id: string): Promise<UserEntity | null>;
+  findUserByGoogleId(googleId: string): Promise<UserEntity | null>;
+  findUserByGoogleIdOrEmail?(googleId: string, email: string): Promise<UserEntity | null>;
+  createUser(input: {
+    name: string;
+    email: string;
+    passwordHash: string | null;
+    authProvider: AuthProvider;
+    googleId?: string | null;
+  }): Promise<UserEntity>;
+  storeRefreshToken(input: {
+    userId: string;
+    tokenHash: string;
+    expiresAt: Date;
+  }): Promise<RefreshTokenEntity>;
+  findRefreshTokenByHash(tokenHash: string): Promise<RefreshTokenEntity | null>;
+  rotateRefreshToken(input: {
+    currentTokenHash: string;
+    expectedUserId: string;
+    nextTokenHash: string;
+    nextExpiresAt: Date;
+  }): Promise<RefreshRotationResult>;
+  revokeRefreshToken(tokenHash: string, replacedByTokenHash?: string): Promise<void>;
+  revokeAllUserRefreshTokens(userId: string): Promise<void>;
+}
+
+export interface ProfileRepository {
+  getFullProfile(userId: string): Promise<{
+    user: UserEntity;
+    profile: UserProfileEntity | null;
+    skills: SkillEntity[];
+    education: EducationEntity[];
+    projects: ProjectEntity[];
+    experience: ExperienceEntity[];
+    resume: ResumeEntity | null;
+    media: ProfileMediaEntity[];
+  } | null>;
+  upsertProfile(userId: string, summary: string, name?: string): Promise<{
+    user: UserEntity;
+    profile: UserProfileEntity;
+  }>;
+
+  listSkills(userId: string): Promise<SkillEntity[]>;
+  createSkill(userId: string, name: string): Promise<SkillEntity>;
+  updateSkill(userId: string, id: string, name: string): Promise<SkillEntity | null>;
+  deleteSkill(userId: string, id: string): Promise<boolean>;
+
+  listEducation(userId: string): Promise<EducationEntity[]>;
+  createEducation(
+    userId: string,
+    data: Omit<EducationEntity, "id" | "userId">,
+  ): Promise<EducationEntity>;
+  updateEducation(
+    userId: string,
+    id: string,
+    data: Partial<Omit<EducationEntity, "id" | "userId">>,
+  ): Promise<EducationEntity | null>;
+  deleteEducation(userId: string, id: string): Promise<boolean>;
+
+  listProjects(userId: string): Promise<ProjectEntity[]>;
+  createProject(
+    userId: string,
+    data: Omit<ProjectEntity, "id" | "userId">,
+  ): Promise<ProjectEntity>;
+  updateProject(
+    userId: string,
+    id: string,
+    data: Partial<Omit<ProjectEntity, "id" | "userId">>,
+  ): Promise<ProjectEntity | null>;
+  deleteProject(userId: string, id: string): Promise<boolean>;
+
+  listExperience(userId: string): Promise<ExperienceEntity[]>;
+  createExperience(
+    userId: string,
+    data: Omit<ExperienceEntity, "id" | "userId">,
+  ): Promise<ExperienceEntity>;
+  updateExperience(
+    userId: string,
+    id: string,
+    data: Partial<Omit<ExperienceEntity, "id" | "userId">>,
+  ): Promise<ExperienceEntity | null>;
+  deleteExperience(userId: string, id: string): Promise<boolean>;
+
+  getLatestResume(userId: string): Promise<ResumeEntity | null>;
+  saveResume(userId: string, input: { fileUrl: string; extractedText: string }): Promise<ResumeEntity>;
+
+  listMedia(userId: string): Promise<ProfileMediaEntity[]>;
+  createMedia(
+    userId: string,
+    input: { type: ProfileMediaType; title: string; mediaUrl: string },
+  ): Promise<ProfileMediaEntity>;
+  deleteMedia(userId: string, id: string): Promise<boolean>;
+}
+
+export interface JobsRepository {
+  create(
+    userId: string,
+    data: Omit<JobEntity, "id" | "userId" | "createdAt" | "updatedAt">,
+  ): Promise<JobEntity>;
+  list(
+    userId: string,
+    params: {
+      page: number;
+      limit: number;
+      search?: string;
+      status?: JobStatus;
+      sort: "newest" | "oldest";
+    },
+  ): Promise<{
+    jobs: JobEntity[];
+    total: number;
+    statusCounts: Record<JobStatus, number>;
+  }>;
+  findById(userId: string, id: string): Promise<JobEntity | null>;
+  update(
+    userId: string,
+    id: string,
+    data: Partial<Omit<JobEntity, "id" | "userId" | "createdAt" | "updatedAt">>,
+  ): Promise<JobEntity | null>;
+  delete(userId: string, id: string): Promise<boolean>;
+}
+
+export interface DuplicateCheckResult {
+  matchReason: DuplicateMatchReason;
+  existingContact: ReferralContactEntity;
+}
+
+export interface ReferralsRepository {
+  create(
+    userId: string,
+    data: Omit<ReferralContactEntity, "id" | "userId" | "createdAt" | "updatedAt">,
+  ): Promise<ReferralContactEntity>;
+  list(
+    userId: string,
+    params: {
+      page: number;
+      limit: number;
+      search?: string;
+      company?: string;
+    },
+  ): Promise<{
+    referrals: ReferralContactEntity[];
+    companies: string[];
+    total: number;
+  }>;
+  findById(userId: string, id: string): Promise<ReferralContactEntity | null>;
+  findAllForDuplicateCheck(userId: string): Promise<ReferralContactEntity[]>;
+  update(
+    userId: string,
+    id: string,
+    data: Partial<Omit<ReferralContactEntity, "id" | "userId" | "createdAt" | "updatedAt">>,
+  ): Promise<ReferralContactEntity | null>;
+  delete(userId: string, id: string): Promise<boolean>;
+}
+
+export interface GmailRepository {
+  findByUserId(userId: string): Promise<GmailConnectionEntity | null>;
+  upsert(
+    userId: string,
+    data: {
+      gmailEmail: string;
+      accessTokenEncrypted: string;
+      refreshTokenEncrypted: string | null;
+      scope: string;
+      tokenExpiresAt: Date | null;
+    },
+  ): Promise<GmailConnectionEntity>;
+  deleteByUserId(userId: string): Promise<boolean>;
+  findLogByIdempotencyKey(
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<GmailMessageLogEntity | null>;
+  listLogs?(userId: string, limit?: number): Promise<GmailMessageLogEntity[]>;
+  createLog(data: {
+    userId: string;
+    action: "DRAFT" | "SENT";
+    idempotencyKey?: string | null;
+    gmailDraftId?: string | null;
+    gmailMessageId?: string | null;
+    recipientEmail: string;
+    subject: string;
+  }): Promise<GmailMessageLogEntity>;
+}

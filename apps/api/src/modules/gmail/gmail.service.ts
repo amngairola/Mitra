@@ -1,0 +1,568 @@
+import type {
+  CreateGmailDraftRequest,
+  GmailConnectionStatusDTO,
+  GmailDraftResponse,
+  GmailMessageLogDTO,
+  GmailSendResponse,
+  SendGmailEmailRequest,
+} from "@applyflow/shared";
+import { OAuth2Client } from "google-auth-library";
+import jwt from "jsonwebtoken";
+import { env, validateOAuthEnv } from "../../config/env.js";
+import type { GmailConnectionEntity, GmailRepository } from "../../repositories/contracts.js";
+import { AppError } from "../../utils/appError.js";
+import { decryptSecret, encryptSecret } from "../../utils/tokenEncryption.js";
+
+const GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose";
+const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
+const GMAIL_SCOPES = ["openid", "email", GMAIL_COMPOSE_SCOPE, GMAIL_SEND_SCOPE];
+const TOKEN_EXPIRY_BUFFER_MS = 60_000;
+
+export interface GmailOAuthConfig {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  encryptionKey: string;
+  stateSecret: string;
+  frontendUrl: string;
+}
+
+export interface ExchangedGmailTokens {
+  gmailEmail: string;
+  accessToken: string;
+  refreshToken: string | null;
+  scope: string;
+  expiresAt: Date | null;
+}
+
+export interface RefreshedGmailTokens {
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAt: Date | null;
+}
+
+export interface GmailOAuthAdapter {
+  buildAuthorizationUrl(state: string): string;
+  exchangeCode(code: string): Promise<ExchangedGmailTokens>;
+  refreshAccessToken(refreshToken: string): Promise<RefreshedGmailTokens>;
+  createDraft(accessToken: string, rawMimeBase64Url: string): Promise<{ draftId: string }>;
+  sendMessage(
+    accessToken: string,
+    rawMimeBase64Url: string,
+  ): Promise<{ messageId: string; threadId: string | null }>;
+  revokeToken(token: string): Promise<void>;
+}
+
+function sanitizeHeader(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function encodeSubjectHeader(subject: string): string {
+  const clean = sanitizeHeader(subject);
+  if (/^[\x20-\x7e]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
+}
+
+export function buildRawMimeMessage(input: {
+  from: string;
+  to: string;
+  subject: string;
+  textBody: string;
+  htmlBody?: string;
+}): string {
+  const from = sanitizeHeader(input.from);
+  const to = sanitizeHeader(input.to);
+  const subject = encodeSubjectHeader(input.subject);
+
+  let mime: string;
+  if (input.htmlBody && input.htmlBody.trim()) {
+    const boundary = `applyflow_${Date.now().toString(36)}`;
+    mime = [
+      `From: ${from}`,
+      `To: ${to}`,
+      `Subject: ${subject}`,
+      "MIME-Version: 1.0",
+      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      "",
+      `--${boundary}`,
+      'Content-Type: text/plain; charset="UTF-8"',
+      "Content-Transfer-Encoding: 8bit",
+      "",
+      input.textBody,
+      "",
+      `--${boundary}`,
+      'Content-Type: text/html; charset="UTF-8"',
+      "Content-Transfer-Encoding: 8bit",
+      "",
+      input.htmlBody,
+      "",
+      `--${boundary}--`,
+    ].join("\r\n");
+  } else {
+    mime = [
+      `From: ${from}`,
+      `To: ${to}`,
+      `Subject: ${subject}`,
+      "MIME-Version: 1.0",
+      'Content-Type: text/plain; charset="UTF-8"',
+      "Content-Transfer-Encoding: 8bit",
+      "",
+      input.textBody,
+    ].join("\r\n");
+  }
+
+  return Buffer.from(mime, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+export function getDefaultGmailOAuthConfig(): GmailOAuthConfig {
+  return {
+    clientId: env.GOOGLE_CLIENT_ID.trim(),
+    clientSecret: env.GOOGLE_CLIENT_SECRET.trim(),
+    redirectUri: env.GMAIL_OAUTH_REDIRECT_URI.trim(),
+    encryptionKey: env.GMAIL_TOKEN_ENCRYPTION_KEY.trim(),
+    stateSecret: env.JWT_ACCESS_SECRET,
+    frontendUrl: env.frontendUrl,
+  };
+}
+
+export function getMissingGmailEnvVars(config: GmailOAuthConfig): string[] {
+  const missing: string[] = [];
+  if (!config.clientId.trim()) missing.push("GOOGLE_CLIENT_ID");
+  if (!config.clientSecret.trim()) missing.push("GOOGLE_CLIENT_SECRET");
+  if (!config.redirectUri.trim()) missing.push("GMAIL_OAUTH_REDIRECT_URI");
+  if (!config.encryptionKey.trim()) missing.push("GMAIL_TOKEN_ENCRYPTION_KEY");
+  return missing;
+}
+
+export function getGmailConfigValidationErrors(config: GmailOAuthConfig): string[] {
+  if (!config.redirectUri.trim()) return [];
+  return validateOAuthEnv({
+    nodeEnv: env.NODE_ENV,
+    googleClientId: config.clientId,
+    googleClientSecret: config.clientSecret,
+    gmailRedirectUri: config.redirectUri.trim(),
+    gmailEncryptionKey: config.encryptionKey,
+    frontendUrl: config.frontendUrl,
+  }).errors;
+}
+
+function parseGmailApiError(status: number, bodyText: string): AppError {
+  if (status === 401 || status === 403 || /invalid_grant|UNAUTHENTICATED/i.test(bodyText)) {
+    return new AppError(
+      401,
+      "GMAIL_RECONNECT_REQUIRED",
+      "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings.",
+    );
+  }
+  return new AppError(
+    502,
+    "GMAIL_API_ERROR",
+    "Gmail rejected the request. Please verify the recipient address and try again.",
+  );
+}
+
+export function createDefaultGmailOAuthAdapter(config: GmailOAuthConfig): GmailOAuthAdapter {
+  const redirectUri = config.redirectUri.trim();
+  const createClient = () =>
+    new OAuth2Client(config.clientId.trim(), config.clientSecret.trim(), redirectUri);
+
+  return {
+    buildAuthorizationUrl(state: string) {
+      const client = createClient();
+      return client.generateAuthUrl({
+        access_type: "offline",
+        prompt: "consent",
+        include_granted_scopes: false,
+        redirect_uri: redirectUri,
+        scope: GMAIL_SCOPES,
+        state,
+      });
+    },
+
+    async exchangeCode(code: string): Promise<ExchangedGmailTokens> {
+      const client = createClient();
+      const { tokens } = await client.getToken({
+        code,
+        redirect_uri: redirectUri,
+      });
+
+      if (!tokens.access_token) {
+        throw new AppError(502, "GMAIL_TOKEN_EXCHANGE_FAILED", "Google did not return an access token");
+      }
+
+      let gmailEmail = "";
+      if (tokens.id_token) {
+        const ticket = await client.verifyIdToken({
+          idToken: tokens.id_token,
+          audience: config.clientId,
+        });
+        const payload = ticket.getPayload();
+        gmailEmail = payload?.email?.trim().toLowerCase() ?? "";
+      }
+
+      if (!gmailEmail) {
+        client.setCredentials(tokens);
+        const userinfo = await client.request<{ email?: string }>({
+          url: "https://www.googleapis.com/oauth2/v3/userinfo",
+        });
+        gmailEmail = userinfo.data?.email?.trim().toLowerCase() ?? "";
+      }
+
+      if (!gmailEmail) {
+        throw new AppError(
+          502,
+          "GMAIL_EMAIL_MISSING",
+          "Could not verify the connected Gmail email address",
+        );
+      }
+
+      return {
+        gmailEmail,
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token ?? null,
+        scope: tokens.scope ?? GMAIL_SCOPES.join(" "),
+        expiresAt: tokens.expiry_date ? new Date(tokens.expiry_date) : null,
+      };
+    },
+
+    async refreshAccessToken(refreshToken: string): Promise<RefreshedGmailTokens> {
+      const client = createClient();
+      client.setCredentials({ refresh_token: refreshToken });
+      try {
+        const { credentials } = await client.refreshAccessToken();
+        if (!credentials.access_token) {
+          throw new Error("No access token returned");
+        }
+        return {
+          accessToken: credentials.access_token,
+          refreshToken: credentials.refresh_token ?? null,
+          expiresAt: credentials.expiry_date ? new Date(credentials.expiry_date) : null,
+        };
+      } catch {
+        throw new AppError(
+          401,
+          "GMAIL_RECONNECT_REQUIRED",
+          "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings.",
+        );
+      }
+    },
+
+    async createDraft(accessToken: string, rawMimeBase64Url: string): Promise<{ draftId: string }> {
+      const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/drafts", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          message: { raw: rawMimeBase64Url },
+        }),
+      });
+
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        throw parseGmailApiError(response.status, text);
+      }
+
+      const data = (await response.json()) as { id?: string };
+      if (!data.id) {
+        throw new AppError(502, "GMAIL_API_ERROR", "Gmail did not confirm draft creation");
+      }
+      return { draftId: data.id };
+    },
+
+    async sendMessage(
+      accessToken: string,
+      rawMimeBase64Url: string,
+    ): Promise<{ messageId: string; threadId: string | null }> {
+      const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ raw: rawMimeBase64Url }),
+      });
+
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        throw parseGmailApiError(response.status, text);
+      }
+
+      const data = (await response.json()) as { id?: string; threadId?: string };
+      if (!data.id) {
+        throw new AppError(502, "GMAIL_API_ERROR", "Gmail did not confirm email delivery");
+      }
+      return { messageId: data.id, threadId: data.threadId ?? null };
+    },
+
+    async revokeToken(token: string): Promise<void> {
+      const client = createClient();
+      await client.revokeToken(token);
+    },
+  };
+}
+
+interface GmailStatePayload {
+  sub: string;
+  type: "gmail_oauth_state";
+}
+
+export class GmailService {
+  constructor(
+    private readonly repo: GmailRepository,
+    private readonly config: GmailOAuthConfig,
+    private readonly oauthAdapter: GmailOAuthAdapter,
+  ) {}
+
+  get frontendSettingsUrl(): string {
+    return `${this.config.frontendUrl.replace(/\/+$/, "")}/settings`;
+  }
+
+  private assertConfigured(): void {
+    const missing = getMissingGmailEnvVars(this.config);
+    if (missing.length > 0) {
+      throw new AppError(
+        503,
+        "GMAIL_NOT_CONFIGURED",
+        `Gmail OAuth is not configured on this server (missing: ${missing.join(", ")}).`,
+      );
+    }
+    const errors = getGmailConfigValidationErrors(this.config);
+    if (errors.length > 0) {
+      throw new AppError(503, "GMAIL_OAUTH_MISCONFIGURED", errors[0]!);
+    }
+  }
+
+  private hasRequiredScope(connection: GmailConnectionEntity, requiredScope: string): boolean {
+    const granted = new Set(connection.scope.split(/\s+/).filter(Boolean));
+    return granted.has(requiredScope);
+  }
+
+  private async ensureValidAccessToken(
+    userId: string,
+    requiredScope: string,
+  ): Promise<{ connection: GmailConnectionEntity; accessToken: string }> {
+    this.assertConfigured();
+
+    const connection = await this.repo.findByUserId(userId);
+    if (!connection) {
+      throw new AppError(
+        409,
+        "GMAIL_NOT_CONNECTED",
+        "Connect your Gmail account from Settings to send emails and save drafts directly to Gmail.",
+      );
+    }
+
+    if (!this.hasRequiredScope(connection, requiredScope)) {
+      throw new AppError(
+        403,
+        "GMAIL_MISSING_SCOPE",
+        "Your Gmail connection is missing the required permission. Please reconnect Gmail in Settings.",
+      );
+    }
+
+    const isExpiredOrSoon =
+      !connection.tokenExpiresAt ||
+      connection.tokenExpiresAt.getTime() - Date.now() <= TOKEN_EXPIRY_BUFFER_MS;
+
+    if (!isExpiredOrSoon) {
+      return {
+        connection,
+        accessToken: decryptSecret(connection.accessTokenEncrypted, this.config.encryptionKey),
+      };
+    }
+
+    if (!connection.refreshTokenEncrypted) {
+      throw new AppError(
+        401,
+        "GMAIL_RECONNECT_REQUIRED",
+        "Your Gmail access token expired and no refresh token is available. Please reconnect Gmail in Settings.",
+      );
+    }
+
+    const decryptedRefresh = decryptSecret(
+      connection.refreshTokenEncrypted,
+      this.config.encryptionKey,
+    );
+    const refreshed = await this.oauthAdapter.refreshAccessToken(decryptedRefresh);
+
+    const updated = await this.repo.upsert(userId, {
+      gmailEmail: connection.gmailEmail,
+      accessTokenEncrypted: encryptSecret(refreshed.accessToken, this.config.encryptionKey),
+      refreshTokenEncrypted: refreshed.refreshToken
+        ? encryptSecret(refreshed.refreshToken, this.config.encryptionKey)
+        : connection.refreshTokenEncrypted,
+      scope: connection.scope,
+      tokenExpiresAt: refreshed.expiresAt,
+    });
+
+    return { connection: updated, accessToken: refreshed.accessToken };
+  }
+
+  async getStatus(userId: string): Promise<GmailConnectionStatusDTO> {
+    const missingEnvVars = getMissingGmailEnvVars(this.config);
+    const configErrors = getGmailConfigValidationErrors(this.config);
+    const connection = await this.repo.findByUserId(userId);
+
+    return {
+      configured: missingEnvVars.length === 0 && configErrors.length === 0,
+      missingEnvVars,
+      connected: Boolean(connection),
+      gmailEmail: connection?.gmailEmail ?? null,
+      scope: connection?.scope ?? null,
+      connectedAt: connection ? connection.connectedAt.toISOString() : null,
+    };
+  }
+
+  async listLogs(userId: string, limit = 50): Promise<GmailMessageLogDTO[]> {
+    const logs = this.repo.listLogs ? await this.repo.listLogs(userId, limit) : [];
+    return logs.map((log) => ({
+      id: log.id,
+      action: log.action,
+      gmailDraftId: log.gmailDraftId,
+      gmailMessageId: log.gmailMessageId,
+      recipientEmail: log.recipientEmail,
+      subject: log.subject,
+      createdAt: log.createdAt.toISOString(),
+    }));
+  }
+
+  createConnectUrl(userId: string): string {
+    this.assertConfigured();
+    const state = jwt.sign(
+      { sub: userId, type: "gmail_oauth_state" } satisfies GmailStatePayload,
+      this.config.stateSecret,
+      { expiresIn: "10m" },
+    );
+    return this.oauthAdapter.buildAuthorizationUrl(state);
+  }
+
+  async handleCallback(params: { code?: string; state?: string }): Promise<{ gmailEmail: string }> {
+    this.assertConfigured();
+    if (!params.state || !params.code) {
+      throw new AppError(400, "INVALID_OAUTH_CALLBACK", "Missing OAuth authorization code or state");
+    }
+
+    let payload: GmailStatePayload;
+    try {
+      const decoded = jwt.verify(params.state, this.config.stateSecret) as Partial<GmailStatePayload>;
+      if (decoded.type !== "gmail_oauth_state" || typeof decoded.sub !== "string" || !decoded.sub) {
+        throw new Error("Invalid state payload");
+      }
+      payload = { sub: decoded.sub, type: "gmail_oauth_state" };
+    } catch {
+      throw new AppError(400, "INVALID_OAUTH_STATE", "Invalid or expired Gmail OAuth state token");
+    }
+
+    const tokens = await this.oauthAdapter.exchangeCode(params.code);
+
+    await this.repo.upsert(payload.sub, {
+      gmailEmail: tokens.gmailEmail,
+      accessTokenEncrypted: encryptSecret(tokens.accessToken, this.config.encryptionKey),
+      refreshTokenEncrypted: tokens.refreshToken
+        ? encryptSecret(tokens.refreshToken, this.config.encryptionKey)
+        : null,
+      scope: tokens.scope,
+      tokenExpiresAt: tokens.expiresAt,
+    });
+
+    return { gmailEmail: tokens.gmailEmail };
+  }
+
+  async createDraft(userId: string, input: CreateGmailDraftRequest): Promise<GmailDraftResponse> {
+    const { connection, accessToken } = await this.ensureValidAccessToken(
+      userId,
+      GMAIL_COMPOSE_SCOPE,
+    );
+
+    const rawMime = buildRawMimeMessage({
+      from: connection.gmailEmail,
+      to: input.to,
+      subject: input.subject,
+      textBody: input.body,
+      htmlBody: input.htmlBody,
+    });
+
+    const { draftId } = await this.oauthAdapter.createDraft(accessToken, rawMime);
+
+    const log = await this.repo.createLog({
+      userId,
+      action: "DRAFT",
+      gmailDraftId: draftId,
+      recipientEmail: input.to,
+      subject: input.subject,
+    });
+
+    return {
+      draftId,
+      gmailEmail: connection.gmailEmail,
+      createdAt: log.createdAt.toISOString(),
+    };
+  }
+
+  async sendEmail(userId: string, input: SendGmailEmailRequest): Promise<GmailSendResponse> {
+    const existingLog = await this.repo.findLogByIdempotencyKey(userId, input.idempotencyKey);
+    if (existingLog && existingLog.action === "SENT" && existingLog.gmailMessageId) {
+      const connection = await this.repo.findByUserId(userId);
+      return {
+        messageId: existingLog.gmailMessageId,
+        threadId: null,
+        gmailEmail: connection?.gmailEmail ?? "",
+        sentAt: existingLog.createdAt.toISOString(),
+        deduplicated: true,
+      };
+    }
+
+    const { connection, accessToken } = await this.ensureValidAccessToken(userId, GMAIL_SEND_SCOPE);
+
+    const rawMime = buildRawMimeMessage({
+      from: connection.gmailEmail,
+      to: input.to,
+      subject: input.subject,
+      textBody: input.body,
+      htmlBody: input.htmlBody,
+    });
+
+    // Only record SENT after Gmail confirms delivery.
+    const { messageId, threadId } = await this.oauthAdapter.sendMessage(accessToken, rawMime);
+
+    const log = await this.repo.createLog({
+      userId,
+      action: "SENT",
+      idempotencyKey: input.idempotencyKey,
+      gmailMessageId: messageId,
+      recipientEmail: input.to,
+      subject: input.subject,
+    });
+
+    return {
+      messageId,
+      threadId,
+      gmailEmail: connection.gmailEmail,
+      sentAt: log.createdAt.toISOString(),
+    };
+  }
+
+  async disconnect(userId: string): Promise<void> {
+    const existing = await this.repo.findByUserId(userId);
+    if (!existing) return;
+
+    if (this.config.encryptionKey) {
+      try {
+        const tokenToRevoke = existing.refreshTokenEncrypted
+          ? decryptSecret(existing.refreshTokenEncrypted, this.config.encryptionKey)
+          : decryptSecret(existing.accessTokenEncrypted, this.config.encryptionKey);
+        await this.oauthAdapter.revokeToken(tokenToRevoke);
+      } catch {
+        // Ignore upstream revocation failure so local disconnect still succeeds.
+      }
+    }
+
+    await this.repo.deleteByUserId(userId);
+  }
+}

@@ -1,0 +1,494 @@
+import { prisma, Prisma } from "@applyflow/database";
+import { JOB_STATUS_VALUES, type JobStatus } from "@applyflow/shared";
+import { AppError } from "../utils/appError.js";
+import type {
+  AuthRepository,
+  GmailRepository,
+  JobsRepository,
+  ProfileRepository,
+  ReferralsRepository,
+} from "./contracts.js";
+
+function handleUniqueViolation(error: unknown, message: string): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+    throw new AppError(409, "CONFLICT", message);
+  }
+  throw error;
+}
+
+function createEmptyStatusCounts(): Record<JobStatus, number> {
+  return JOB_STATUS_VALUES.reduce(
+    (acc, status) => {
+      acc[status] = 0;
+      return acc;
+    },
+    {} as Record<JobStatus, number>,
+  );
+}
+
+export const prismaAuthRepository: AuthRepository = {
+  findUserByEmail(email) {
+    return prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+  },
+
+  findUserById(id) {
+    return prisma.user.findUnique({ where: { id } });
+  },
+
+  findUserByGoogleId(googleId) {
+    return prisma.user.findUnique({ where: { googleId } });
+  },
+
+  findUserByGoogleIdOrEmail(googleId, email) {
+    return prisma.user.findFirst({
+      where: {
+        OR: [{ googleId }, { email: email.toLowerCase() }],
+      },
+    });
+  },
+
+  async createUser(input) {
+    try {
+      return await prisma.user.create({
+        data: {
+          name: input.name,
+          email: input.email.toLowerCase(),
+          passwordHash: input.passwordHash,
+          authProvider: input.authProvider,
+          googleId: input.googleId ?? null,
+          profile: { create: { summary: "" } },
+        },
+      });
+    } catch (error) {
+      handleUniqueViolation(error, "An account with this email already exists");
+    }
+  },
+
+  storeRefreshToken(input) {
+    return prisma.refreshToken.create({
+      data: {
+        userId: input.userId,
+        tokenHash: input.tokenHash,
+        expiresAt: input.expiresAt,
+      },
+    });
+  },
+
+  findRefreshTokenByHash(tokenHash) {
+    return prisma.refreshToken.findUnique({ where: { tokenHash } });
+  },
+
+  async rotateRefreshToken(input) {
+    return prisma.$transaction(async (tx) => {
+      const existing = await tx.refreshToken.findUnique({
+        where: { tokenHash: input.currentTokenHash },
+      });
+
+      if (!existing || existing.userId !== input.expectedUserId) {
+        return { status: "not_found" } as const;
+      }
+
+      if (existing.revokedAt) {
+        await tx.refreshToken.updateMany({
+          where: { userId: existing.userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+        return { status: "reused", userId: existing.userId } as const;
+      }
+
+      if (existing.expiresAt.getTime() <= Date.now()) {
+        await tx.refreshToken.updateMany({
+          where: { tokenHash: input.currentTokenHash, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+        return { status: "expired", userId: existing.userId } as const;
+      }
+
+      const claim = await tx.refreshToken.updateMany({
+        where: {
+          tokenHash: input.currentTokenHash,
+          userId: input.expectedUserId,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: new Date(),
+          replacedByTokenHash: input.nextTokenHash,
+        },
+      });
+
+      if (claim.count !== 1) {
+        await tx.refreshToken.updateMany({
+          where: { userId: existing.userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+        return { status: "reused", userId: existing.userId } as const;
+      }
+
+      await tx.refreshToken.create({
+        data: {
+          userId: existing.userId,
+          tokenHash: input.nextTokenHash,
+          expiresAt: input.nextExpiresAt,
+        },
+      });
+
+      return { status: "rotated" } as const;
+    });
+  },
+
+  async revokeRefreshToken(tokenHash, replacedByTokenHash) {
+    await prisma.refreshToken.updateMany({
+      where: { tokenHash, revokedAt: null },
+      data: {
+        revokedAt: new Date(),
+        replacedByTokenHash: replacedByTokenHash ?? null,
+      },
+    });
+  },
+
+  async revokeAllUserRefreshTokens(userId) {
+    await prisma.refreshToken.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  },
+};
+
+export const prismaProfileRepository: ProfileRepository = {
+  async getFullProfile(userId) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        profile: true,
+        skills: { orderBy: { name: "asc" } },
+        educations: { orderBy: { startDate: "desc" } },
+        projects: { orderBy: { name: "asc" } },
+        experiences: { orderBy: { startDate: "desc" } },
+        resumes: { orderBy: { uploadedAt: "desc" }, take: 1 },
+        profileMedia: { orderBy: { title: "asc" } },
+      },
+    });
+
+    if (!user) return null;
+
+    return {
+      user,
+      profile: user.profile,
+      skills: user.skills,
+      education: user.educations,
+      projects: user.projects,
+      experience: user.experiences,
+      resume: user.resumes[0] ?? null,
+      media: user.profileMedia,
+    };
+  },
+
+  async upsertProfile(userId, summary, name) {
+    const [user, profile] = await prisma.$transaction([
+      name
+        ? prisma.user.update({ where: { id: userId }, data: { name } })
+        : prisma.user.findUniqueOrThrow({ where: { id: userId } }),
+      prisma.userProfile.upsert({
+        where: { userId },
+        create: { userId, summary },
+        update: { summary },
+      }),
+    ]);
+    return { user, profile };
+  },
+
+  listSkills(userId) {
+    return prisma.skill.findMany({ where: { userId }, orderBy: { name: "asc" } });
+  },
+  async createSkill(userId, name) {
+    try {
+      return await prisma.skill.create({ data: { userId, name } });
+    } catch (error) {
+      handleUniqueViolation(error, "Skill already exists in your profile");
+    }
+  },
+  async updateSkill(userId, id, name) {
+    const existing = await prisma.skill.findFirst({ where: { id, userId } });
+    if (!existing) return null;
+    try {
+      return await prisma.skill.update({ where: { id }, data: { name } });
+    } catch (error) {
+      handleUniqueViolation(error, "Skill already exists in your profile");
+    }
+  },
+  async deleteSkill(userId, id) {
+    const result = await prisma.skill.deleteMany({ where: { id, userId } });
+    return result.count > 0;
+  },
+
+  listEducation(userId) {
+    return prisma.education.findMany({ where: { userId }, orderBy: { startDate: "desc" } });
+  },
+  createEducation(userId, data) {
+    return prisma.education.create({ data: { userId, ...data } });
+  },
+  async updateEducation(userId, id, data) {
+    const existing = await prisma.education.findFirst({ where: { id, userId } });
+    if (!existing) return null;
+    return prisma.education.update({ where: { id }, data });
+  },
+  async deleteEducation(userId, id) {
+    const result = await prisma.education.deleteMany({ where: { id, userId } });
+    return result.count > 0;
+  },
+
+  listProjects(userId) {
+    return prisma.project.findMany({ where: { userId }, orderBy: { name: "asc" } });
+  },
+  createProject(userId, data) {
+    return prisma.project.create({ data: { userId, ...data } });
+  },
+  async updateProject(userId, id, data) {
+    const existing = await prisma.project.findFirst({ where: { id, userId } });
+    if (!existing) return null;
+    return prisma.project.update({ where: { id }, data });
+  },
+  async deleteProject(userId, id) {
+    const result = await prisma.project.deleteMany({ where: { id, userId } });
+    return result.count > 0;
+  },
+
+  listExperience(userId) {
+    return prisma.experience.findMany({ where: { userId }, orderBy: { startDate: "desc" } });
+  },
+  createExperience(userId, data) {
+    return prisma.experience.create({ data: { userId, ...data } });
+  },
+  async updateExperience(userId, id, data) {
+    const existing = await prisma.experience.findFirst({ where: { id, userId } });
+    if (!existing) return null;
+    return prisma.experience.update({ where: { id }, data });
+  },
+  async deleteExperience(userId, id) {
+    const result = await prisma.experience.deleteMany({ where: { id, userId } });
+    return result.count > 0;
+  },
+
+  getLatestResume(userId) {
+    return prisma.resume.findFirst({ where: { userId }, orderBy: { uploadedAt: "desc" } });
+  },
+  saveResume(userId, input) {
+    return prisma.resume.create({
+      data: {
+        userId,
+        fileUrl: input.fileUrl,
+        extractedText: input.extractedText,
+      },
+    });
+  },
+
+  listMedia(userId) {
+    return prisma.profileMedia.findMany({ where: { userId }, orderBy: { title: "asc" } });
+  },
+  createMedia(userId, input) {
+    return prisma.profileMedia.create({ data: { userId, ...input } });
+  },
+  async deleteMedia(userId, id) {
+    const result = await prisma.profileMedia.deleteMany({ where: { id, userId } });
+    return result.count > 0;
+  },
+};
+
+export const prismaJobsRepository: JobsRepository = {
+  create(userId, data) {
+    return prisma.job.create({
+      data: {
+        userId,
+        ...data,
+      },
+    });
+  },
+
+  async list(userId, params) {
+    const search = params.search?.trim();
+    const where: Prisma.JobWhereInput = {
+      userId,
+      ...(params.status ? { status: params.status } : {}),
+      ...(search
+        ? {
+            OR: [
+              { company: { contains: search, mode: "insensitive" } },
+              { role: { contains: search, mode: "insensitive" } },
+            ],
+          }
+        : {}),
+    };
+
+    const [jobs, total, groupedCounts] = await prisma.$transaction([
+      prisma.job.findMany({
+        where,
+        orderBy: { createdAt: params.sort === "oldest" ? "asc" : "desc" },
+        skip: (params.page - 1) * params.limit,
+        take: params.limit,
+      }),
+      prisma.job.count({ where }),
+      prisma.job.groupBy({
+        by: ["status"],
+        where: { userId },
+        _count: { status: true },
+        orderBy: { status: "asc" },
+      }),
+    ]);
+
+    const statusCounts = createEmptyStatusCounts();
+    for (const row of groupedCounts) {
+      statusCounts[row.status] =
+        typeof row._count === "object" && row._count !== null ? (row._count.status ?? 0) : 0;
+    }
+
+    return { jobs, total, statusCounts };
+  },
+
+  findById(userId, id) {
+    return prisma.job.findFirst({ where: { id, userId } });
+  },
+
+  async update(userId, id, data) {
+    const existing = await prisma.job.findFirst({ where: { id, userId } });
+    if (!existing) return null;
+    return prisma.job.update({ where: { id }, data });
+  },
+
+  async delete(userId, id) {
+    const result = await prisma.job.deleteMany({ where: { id, userId } });
+    return result.count > 0;
+  },
+};
+
+export const prismaReferralsRepository: ReferralsRepository = {
+  create(userId, data) {
+    return prisma.referralContact.create({
+      data: {
+        userId,
+        ...data,
+      },
+    });
+  },
+
+  async list(userId, params) {
+    const search = params.search?.trim();
+    const company = params.company?.trim();
+
+    const where: Prisma.ReferralContactWhereInput = {
+      userId,
+      ...(company ? { company: { equals: company, mode: "insensitive" } } : {}),
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search, mode: "insensitive" } },
+              { company: { contains: search, mode: "insensitive" } },
+              { designation: { contains: search, mode: "insensitive" } },
+            ],
+          }
+        : {}),
+    };
+
+    const [referrals, total, companyRows] = await prisma.$transaction([
+      prisma.referralContact.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip: (params.page - 1) * params.limit,
+        take: params.limit,
+      }),
+      prisma.referralContact.count({ where }),
+      prisma.referralContact.findMany({
+        where: { userId },
+        select: { company: true },
+        distinct: ["company"],
+        orderBy: { company: "asc" },
+      }),
+    ]);
+
+    return {
+      referrals,
+      companies: companyRows.map((row) => row.company),
+      total,
+    };
+  },
+
+  findById(userId, id) {
+    return prisma.referralContact.findFirst({ where: { id, userId } });
+  },
+
+  findAllForDuplicateCheck(userId) {
+    return prisma.referralContact.findMany({ where: { userId } });
+  },
+
+  async update(userId, id, data) {
+    const existing = await prisma.referralContact.findFirst({ where: { id, userId } });
+    if (!existing) return null;
+    return prisma.referralContact.update({ where: { id }, data });
+  },
+
+  async delete(userId, id) {
+    const result = await prisma.referralContact.deleteMany({ where: { id, userId } });
+    return result.count > 0;
+  },
+};
+
+export const prismaGmailRepository: GmailRepository = {
+  findByUserId(userId) {
+    return prisma.gmailConnection.findUnique({ where: { userId } });
+  },
+
+  upsert(userId, data) {
+    return prisma.gmailConnection.upsert({
+      where: { userId },
+      create: {
+        userId,
+        ...data,
+        connectedAt: new Date(),
+      },
+      update: {
+        gmailEmail: data.gmailEmail,
+        accessTokenEncrypted: data.accessTokenEncrypted,
+        // Keep existing encrypted refresh token if Google omits it on re-consent.
+        ...(data.refreshTokenEncrypted !== null
+          ? { refreshTokenEncrypted: data.refreshTokenEncrypted }
+          : {}),
+        scope: data.scope,
+        tokenExpiresAt: data.tokenExpiresAt,
+      },
+    });
+  },
+
+  async deleteByUserId(userId) {
+    const result = await prisma.gmailConnection.deleteMany({ where: { userId } });
+    return result.count > 0;
+  },
+
+  findLogByIdempotencyKey(userId, idempotencyKey) {
+    return prisma.gmailMessageLog.findUnique({
+      where: {
+        userId_idempotencyKey: { userId, idempotencyKey },
+      },
+    });
+  },
+
+  listLogs(userId, limit = 50) {
+    return prisma.gmailMessageLog.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      take: Math.min(Math.max(limit, 1), 100),
+    });
+  },
+
+  createLog(data) {
+    return prisma.gmailMessageLog.create({
+      data: {
+        userId: data.userId,
+        action: data.action,
+        idempotencyKey: data.idempotencyKey ?? null,
+        gmailDraftId: data.gmailDraftId ?? null,
+        gmailMessageId: data.gmailMessageId ?? null,
+        recipientEmail: data.recipientEmail,
+        subject: data.subject,
+      },
+    });
+  },
+};

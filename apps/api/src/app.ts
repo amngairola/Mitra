@@ -1,0 +1,111 @@
+import cookieParser from "cookie-parser";
+import cors from "cors";
+import express, { type Express } from "express";
+import helmet from "helmet";
+import { corsOptions } from "./config/cors.js";
+import { errorHandler } from "./middleware/errorHandler.js";
+import { notFoundHandler } from "./middleware/notFound.js";
+import { createRequireAuth } from "./middleware/requireAuth.js";
+import { AuthService } from "./modules/auth/auth.service.js";
+import {
+  createDefaultGmailOAuthAdapter,
+  getDefaultGmailOAuthConfig,
+  GmailService,
+  type GmailOAuthAdapter,
+  type GmailOAuthConfig,
+} from "./modules/gmail/gmail.service.js";
+import { JobsService } from "./modules/jobs/jobs.service.js";
+import { ProfileService } from "./modules/profile/profile.service.js";
+import { ReferralsService } from "./modules/referrals/referrals.service.js";
+import type {
+  AuthRepository,
+  GmailRepository,
+  JobsRepository,
+  ProfileRepository,
+  ReferralsRepository,
+} from "./repositories/contracts.js";
+import {
+  prismaAuthRepository,
+  prismaGmailRepository,
+  prismaJobsRepository,
+  prismaProfileRepository,
+  prismaReferralsRepository,
+} from "./repositories/prisma.repositories.js";
+import { createApiRouter } from "./routes/index.js";
+import { getDefaultTokenConfig, type TokenConfig } from "./utils/authCrypto.js";
+import { localDiskResumeStorage, type ResumeStorage } from "./utils/fileStorage.js";
+import { defaultGoogleTokenVerifier, type GoogleTokenVerifier } from "./utils/googleAuth.js";
+import { defaultTesseractOcrEngine, type OcrEngine } from "./utils/ocr.js";
+import { createSafePublicUrlFetcher, type PublicUrlFetcher } from "./utils/urlSafety.js";
+
+export interface CreateAppOptions {
+  authRepository?: AuthRepository;
+  profileRepository?: ProfileRepository;
+  jobsRepository?: JobsRepository;
+  referralsRepository?: ReferralsRepository;
+  gmailRepository?: GmailRepository;
+  gmailOAuthConfig?: GmailOAuthConfig;
+  gmailOAuthAdapter?: GmailOAuthAdapter;
+  googleTokenVerifier?: GoogleTokenVerifier;
+  resumeStorage?: ResumeStorage;
+  ocrEngine?: OcrEngine;
+  urlFetcher?: PublicUrlFetcher;
+  tokenConfig?: TokenConfig;
+}
+
+export function createApp(options: CreateAppOptions = {}): Express {
+  const app = express();
+
+  app.disable("x-powered-by");
+  app.use(helmet());
+  app.use(cors(corsOptions));
+  app.use(cookieParser());
+  app.use(express.json({ limit: "1mb" }));
+
+  const tokenConfig = options.tokenConfig ?? getDefaultTokenConfig();
+  const ocrEngine = options.ocrEngine ?? defaultTesseractOcrEngine;
+  const urlFetcher = options.urlFetcher ?? createSafePublicUrlFetcher();
+
+  const authService = new AuthService(
+    options.authRepository ?? prismaAuthRepository,
+    options.googleTokenVerifier ?? defaultGoogleTokenVerifier,
+    tokenConfig,
+  );
+  const profileService = new ProfileService(
+    options.profileRepository ?? prismaProfileRepository,
+    options.resumeStorage ?? localDiskResumeStorage,
+  );
+  const jobsService = new JobsService(
+    options.jobsRepository ?? prismaJobsRepository,
+    ocrEngine,
+    urlFetcher,
+  );
+  const referralsService = new ReferralsService(
+    options.referralsRepository ?? prismaReferralsRepository,
+    ocrEngine,
+  );
+  const gmailConfig = options.gmailOAuthConfig ?? getDefaultGmailOAuthConfig();
+  const gmailService = new GmailService(
+    options.gmailRepository ?? prismaGmailRepository,
+    gmailConfig,
+    options.gmailOAuthAdapter ?? createDefaultGmailOAuthAdapter(gmailConfig),
+  );
+  const requireAuth = createRequireAuth(tokenConfig);
+
+  app.use(
+    "/api",
+    createApiRouter({
+      authService,
+      profileService,
+      jobsService,
+      referralsService,
+      gmailService,
+      requireAuth,
+    }),
+  );
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return app;
+}

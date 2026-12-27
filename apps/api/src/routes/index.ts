@@ -1,0 +1,34 @@
+import { Router, type RequestHandler } from "express";
+import { createAuthRouter } from "../modules/auth/auth.routes.js";
+import type { AuthService } from "../modules/auth/auth.service.js";
+import { createGmailRouter } from "../modules/gmail/gmail.routes.js";
+import type { GmailService } from "../modules/gmail/gmail.service.js";
+import { healthRouter } from "../modules/health/health.routes.js";
+import { createJobsRouter } from "../modules/jobs/jobs.routes.js";
+import type { JobsService } from "../modules/jobs/jobs.service.js";
+import { createProfileRouter } from "../modules/profile/profile.routes.js";
+import type { ProfileService } from "../modules/profile/profile.service.js";
+import { createReferralsRouter } from "../modules/referrals/referrals.routes.js";
+import type { ReferralsService } from "../modules/referrals/referrals.service.js";
+
+export interface ApiRouterDeps {
+  authService: AuthService;
+  profileService: ProfileService;
+  jobsService: JobsService;
+  referralsService: ReferralsService;
+  gmailService: GmailService;
+  requireAuth: RequestHandler;
+}
+
+export function createApiRouter(deps: ApiRouterDeps): Router {
+  const router = Router();
+
+  router.use("/health", healthRouter);
+  router.use("/auth", createAuthRouter(deps.authService, deps.requireAuth));
+  router.use("/profile", createProfileRouter(deps.profileService, deps.requireAuth));
+  router.use("/jobs", createJobsRouter(deps.jobsService, deps.requireAuth));
+  router.use("/referrals", createReferralsRouter(deps.referralsService, deps.requireAuth));
+  router.use("/gmail", createGmailRouter(deps.gmailService, deps.requireAuth));
+
+  return router;
+}

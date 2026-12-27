@@ -1,0 +1,123 @@
+import type { ApiErrorResponse } from "@applyflow/shared";
+
+export class ApiClientError extends Error {
+  public readonly status: number;
+  public readonly code: string;
+  public readonly details?: unknown;
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.name = "ApiClientError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+interface RequestOptions extends Omit<RequestInit, "body"> {
+  body?: unknown;
+  skipAuth?: boolean;
+}
+
+// Strictly in-memory token bridge populated by AuthProvider (never persisted to storage).
+let getAccessTokenFn: () => string | null = () => null;
+let refreshSessionFn: () => Promise<string | null> = async () => null;
+
+export function bindAuthTokenHandlers(handlers: {
+  getAccessToken: () => string | null;
+  refreshAccessToken: () => Promise<string | null>;
+}): void {
+  getAccessTokenFn = handlers.getAccessToken;
+  refreshSessionFn = handlers.refreshAccessToken;
+}
+
+/**
+ * Centralized HTTP client for communicating with the ApplyFlow Express API.
+ * Attaches the in-memory Bearer access token, sends HttpOnly refresh cookies via
+ * credentials: "include", and transparently retries once if an access token expires.
+ */
+function resolveBffUrl(path: string): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  // Route browser requests through the same-origin Next.js BFF proxy (/backend/*)
+  // so HttpOnly refresh cookies remain first-party across separate Vercel/Render domains.
+  const withoutApiPrefix = normalizedPath.startsWith("/api/")
+    ? normalizedPath.slice("/api".length)
+    : normalizedPath;
+  return `/backend${withoutApiPrefix}`;
+}
+
+export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { body, headers, credentials = "include", skipAuth = false, ...rest } = options;
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const url = resolveBffUrl(normalizedPath);
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
+
+  const performFetch = async (overrideToken?: string | null) => {
+    const token = skipAuth ? null : (overrideToken ?? getAccessTokenFn());
+    return fetch(url, {
+      ...rest,
+      credentials,
+      headers: {
+        ...(body !== undefined && !isFormData ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...headers,
+      },
+      body:
+        body === undefined
+          ? undefined
+          : isFormData
+            ? body
+            : JSON.stringify(body),
+    });
+  };
+
+  let response = await performFetch();
+
+  if (response.status === 401 && !skipAuth && !normalizedPath.startsWith("/api/auth/")) {
+    const refreshedToken = await refreshSessionFn();
+    if (refreshedToken) {
+      response = await performFetch(refreshedToken);
+    }
+  }
+
+  if (!response.ok) {
+    let rawError: Record<string, unknown> | undefined;
+    try {
+      rawError = (await response.json()) as Record<string, unknown>;
+    } catch {
+      // Non-JSON error response; fall through to generic message.
+    }
+
+    const errorObj = (rawError as ApiErrorResponse | undefined)?.error;
+    const fallbackMessage =
+      response.status >= 500
+        ? "Service is temporarily unavailable. Please try again shortly."
+        : `Request failed with status ${response.status}`;
+
+    throw new ApiClientError(
+      response.status,
+      errorObj?.code ?? (response.status >= 500 ? "SERVER_ERROR" : "HTTP_ERROR"),
+      errorObj?.message ?? fallbackMessage,
+      rawError,
+    );
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+export const apiClient = {
+  get: <T>(path: string, options?: Omit<RequestOptions, "method" | "body">) =>
+    apiRequest<T>(path, { ...options, method: "GET" }),
+  post: <T>(path: string, body?: unknown, options?: Omit<RequestOptions, "method" | "body">) =>
+    apiRequest<T>(path, { ...options, method: "POST", body }),
+  put: <T>(path: string, body?: unknown, options?: Omit<RequestOptions, "method" | "body">) =>
+    apiRequest<T>(path, { ...options, method: "PUT", body }),
+  patch: <T>(path: string, body?: unknown, options?: Omit<RequestOptions, "method" | "body">) =>
+    apiRequest<T>(path, { ...options, method: "PATCH", body }),
+  delete: <T>(path: string, options?: Omit<RequestOptions, "method" | "body">) =>
+    apiRequest<T>(path, { ...options, method: "DELETE" }),
+};

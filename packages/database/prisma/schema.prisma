@@ -1,0 +1,256 @@
+// ApplyFlow Prisma Schema (Phase 4)
+// Covers authentication, refresh-token rotation, career profile, resume parsing, media, jobs, and referrals.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AuthProvider {
+  EMAIL
+  GOOGLE
+}
+
+enum ProfileMediaType {
+  INTRO_VIDEO
+  PROJECT_VIDEO
+}
+
+enum JobSourceType {
+  SCREENSHOT
+  TEXT
+  URL
+  MANUAL
+}
+
+enum JobStatus {
+  SAVED
+  READY_TO_APPLY
+  APPLIED
+  INTERVIEW
+  OFFER
+  REJECTED
+  ARCHIVED
+}
+
+enum ReferralSourceType {
+  SCREENSHOT
+  TEXT
+  MANUAL
+}
+
+model User {
+  id           String       @id @default(cuid())
+  name         String
+  email        String       @unique
+  passwordHash String?
+  authProvider AuthProvider @default(EMAIL)
+  googleId     String?      @unique
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  profile          UserProfile?
+  refreshTokens    RefreshToken[]
+  skills           Skill[]
+  educations       Education[]
+  projects         Project[]
+  experiences      Experience[]
+  resumes          Resume[]
+  profileMedia     ProfileMedia[]
+  jobs             Job[]
+  referralContacts ReferralContact[]
+  gmailConnection  GmailConnection?
+  gmailMessageLogs GmailMessageLog[]
+
+  @@index([email])
+}
+
+model RefreshToken {
+  id                  String    @id @default(cuid())
+  userId              String
+  tokenHash           String    @unique
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  replacedByTokenHash String?
+  createdAt           DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model UserProfile {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  summary   String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Skill {
+  id     String @id @default(cuid())
+  userId String
+  name   String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, name])
+  @@index([userId])
+}
+
+model Education {
+  id           String    @id @default(cuid())
+  userId       String
+  institution  String
+  degree       String
+  fieldOfStudy String
+  startDate    DateTime?
+  endDate      DateTime?
+  description  String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Project {
+  id           String   @id @default(cuid())
+  userId       String
+  name         String
+  description  String
+  technologies String[] @default([])
+  projectUrl   String?
+  githubUrl    String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Experience {
+  id          String    @id @default(cuid())
+  userId      String
+  company     String
+  designation String
+  description String
+  startDate   DateTime?
+  endDate     DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Resume {
+  id            String   @id @default(cuid())
+  userId        String
+  fileUrl       String
+  extractedText String
+  uploadedAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, uploadedAt])
+}
+
+model ProfileMedia {
+  id       String           @id @default(cuid())
+  userId   String
+  type     ProfileMediaType
+  title    String
+  mediaUrl String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Job {
+  id              String        @id @default(cuid())
+  userId          String
+  company         String
+  role            String
+  description     String
+  location        String?
+  employmentType  String?
+  experienceLevel String?
+  salaryRange     String?
+  jobUrl          String?
+  sourceType      JobSourceType @default(MANUAL)
+  status          JobStatus     @default(SAVED)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, status])
+  @@index([userId, createdAt])
+}
+
+model ReferralContact {
+  id          String             @id @default(cuid())
+  userId      String
+  name        String
+  company     String
+  designation String?
+  email       String?
+  linkedinUrl String?
+  notes       String?
+  sourceType  ReferralSourceType @default(MANUAL)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, company])
+  @@index([userId, email])
+  @@index([userId, linkedinUrl])
+  @@index([userId, createdAt])
+}
+
+model GmailConnection {
+  id                    String    @id @default(cuid())
+  userId                String    @unique
+  gmailEmail            String
+  accessTokenEncrypted  String
+  refreshTokenEncrypted String?
+  scope                 String
+  tokenExpiresAt        DateTime?
+  connectedAt           DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+enum GmailMessageAction {
+  DRAFT
+  SENT
+}
+
+model GmailMessageLog {
+  id             String             @id @default(cuid())
+  userId         String
+  action         GmailMessageAction
+  idempotencyKey String?
+  gmailDraftId   String?
+  gmailMessageId String?
+  recipientEmail String
+  subject        String
+  createdAt      DateTime           @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+}

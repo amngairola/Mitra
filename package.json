@@ -1,0 +1,31 @@
+{
+  "name": "applyflow",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev:web": "npm run dev --workspace=@applyflow/web",
+    "dev:api": "npm run dev --workspace=@applyflow/api",
+    "build": "npm run build --workspace=@applyflow/shared && npm run build --workspace=@applyflow/database && npm run build --workspace=@applyflow/api && npm run build --workspace=@applyflow/web",
+    "build:shared": "npm run build --workspace=@applyflow/shared",
+    "build:database": "npm run build --workspace=@applyflow/database",
+    "build:api": "npm run build --workspace=@applyflow/api",
+    "build:web": "npm run build --workspace=@applyflow/web",
+    "typecheck": "npm run typecheck --workspace=@applyflow/shared && npm run typecheck --workspace=@applyflow/database && npm run typecheck --workspace=@applyflow/api && npm run typecheck --workspace=@applyflow/web",
+    "db:generate": "npm run db:generate --workspace=@applyflow/database",
+    "db:validate": "npm run db:validate --workspace=@applyflow/database",
+    "db:push": "npm run db:push --workspace=@applyflow/database",
+    "db:migrate": "npm run db:migrate --workspace=@applyflow/database",
+    "db:studio": "npm run db:studio --workspace=@applyflow/database"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}
