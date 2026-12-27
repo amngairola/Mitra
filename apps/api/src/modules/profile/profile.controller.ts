@@ -28,6 +28,11 @@ export function createProfileController(profileService: ProfileService) {
     res.status(200).json({ resume });
   };
 
+  const repairClassification: RequestHandler = async (req, res) => {
+    const report = await profileService.repairClassification(getAuthenticatedUserId(req));
+    res.status(200).json({ report });
+  };
+
   // Media
   const listMedia: RequestHandler = async (req, res) => {
     const media = await profileService.listMedia(getAuthenticatedUserId(req));
@@ -149,6 +154,7 @@ export function createProfileController(profileService: ProfileService) {
     updateProfile,
     uploadResume,
     getResume,
+    repairClassification,
     listMedia,
     createMedia,
     deleteMedia,

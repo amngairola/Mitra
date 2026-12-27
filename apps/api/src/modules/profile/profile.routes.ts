@@ -49,9 +49,10 @@ export function createProfileRouter(
   router.get("/", controller.getProfile);
   router.put("/", validateRequest({ body: updateProfileSchema }), controller.updateProfile);
 
-  // Resume
+  // Resume & safe classification repair
   router.post("/resume", resumeUpload.single("resume"), controller.uploadResume);
   router.get("/resume", controller.getResume);
+  router.post("/repair-classification", controller.repairClassification);
 
   // Media
   router.get("/media", controller.listMedia);

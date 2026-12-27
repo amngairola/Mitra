@@ -2,10 +2,10 @@
 
 import { JOB_STATUS_VALUES, type JobDTO, type JobStatus } from "@applyflow/shared";
 import { Briefcase, ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AddJobDialog } from "@/components/features/jobs/add-job-dialog";
 import { JobCard } from "@/components/features/jobs/job-card";
 import { JobFiltersBar, type JobsFilterState } from "@/components/features/jobs/job-filters";
 import { JobTable } from "@/components/features/jobs/job-table";
@@ -15,8 +15,14 @@ import { ErrorState } from "@/components/shared/error-state";
 import { ListSkeleton } from "@/components/shared/loading-state";
 import { PageHeader } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useDeleteJob, useJobs, useUpdateJobStatus } from "@/hooks/use-jobs";
 import { ApiClientError } from "@/lib/api-client";
+
+const AddJobDialog = dynamic(
+  () => import("@/components/features/jobs/add-job-dialog").then((m) => m.AddJobDialog),
+  { ssr: false },
+);
 
 const PAGE_LIMIT = 9;
 
@@ -42,10 +48,18 @@ export function JobsView() {
     }
   }, [searchParams]);
 
+  const trimmedSearch = filters.search.trim();
+  const debouncedSearch = useDebouncedValue(trimmedSearch, 350);
+  const isDebouncing = trimmedSearch !== debouncedSearch;
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch]);
+
   const jobsQuery = useJobs({
     page,
     limit: PAGE_LIMIT,
-    search: filters.search.trim() || undefined,
+    search: debouncedSearch || undefined,
     status: filters.status === "ALL" ? undefined : filters.status,
     sort: filters.sort,
   });
@@ -62,8 +76,11 @@ export function JobsView() {
   };
 
   const handleFiltersChange = (next: JobsFilterState) => {
+    const nonSearchChanged = next.status !== filters.status || next.sort !== filters.sort;
     setFilters(next);
-    setPage(1);
+    if (nonSearchChanged) {
+      setPage(1);
+    }
   };
 
   const handleStatusChange = (id: string, status: JobStatus) => {
@@ -108,6 +125,7 @@ export function JobsView() {
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         totalMatching={pagination.total}
+        isSearching={isDebouncing || (jobsQuery.isFetching && !jobsQuery.isLoading)}
       />
 
       {jobsQuery.isError ? (
@@ -188,7 +206,7 @@ export function JobsView() {
         </>
       )}
 
-      <AddJobDialog open={dialogOpen} onOpenChange={setDialogOpen} />
+      {dialogOpen && <AddJobDialog open={dialogOpen} onOpenChange={setDialogOpen} />}
 
       <ConfirmDeleteDialog
         open={Boolean(jobToDelete)}

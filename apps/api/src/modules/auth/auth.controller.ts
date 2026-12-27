@@ -21,7 +21,11 @@ function setRefreshCookie(res: Response, token: string, expiresAt: Date): void {
 }
 
 function clearRefreshCookie(res: Response): void {
-  res.clearCookie(env.REFRESH_COOKIE_NAME, getRefreshCookieOptions());
+  res.clearCookie(env.REFRESH_COOKIE_NAME, { ...getRefreshCookieOptions(), maxAge: 0 });
+}
+
+function clearAvatarCookie(res: Response): void {
+  res.clearCookie(AVATAR_COOKIE_NAME, { ...getRefreshCookieOptions(), maxAge: 0 });
 }
 
 function setAvatarCookie(res: Response, avatarUrl: string | null | undefined, expiresAt: Date): void {
@@ -29,7 +33,7 @@ function setAvatarCookie(res: Response, avatarUrl: string | null | undefined, ex
   if (safeUrl) {
     res.cookie(AVATAR_COOKIE_NAME, safeUrl, getRefreshCookieOptions(expiresAt));
   } else {
-    res.clearCookie(AVATAR_COOKIE_NAME, getRefreshCookieOptions());
+    clearAvatarCookie(res);
   }
 }
 
@@ -72,8 +76,9 @@ export function createAuthController(authService: AuthService) {
   const refresh: RequestHandler = async (req, res) => {
     const rawToken = readRefreshTokenFromRequest(req);
     if (!rawToken) {
+      console.info("[auth.refresh] cookie_present=false status=401 reason=MISSING_REFRESH_TOKEN");
       clearRefreshCookie(res);
-      res.clearCookie(AVATAR_COOKIE_NAME, getRefreshCookieOptions());
+      clearAvatarCookie(res);
       throw new AppError(401, "MISSING_REFRESH_TOKEN", "Refresh token is required");
     }
     const avatarUrl = readAvatarCookie(req);
@@ -83,11 +88,15 @@ export function createAuthController(authService: AuthService) {
       if (avatarUrl) {
         setAvatarCookie(res, avatarUrl, result.refreshExpiresAt);
       }
+      console.info("[auth.refresh] cookie_present=true status=200 rotated=true");
       res.status(200).json(result.response);
     } catch (error) {
       if (error instanceof AppError && error.statusCode === 401) {
+        console.info(`[auth.refresh] cookie_present=true status=401 reason=${error.code}`);
         clearRefreshCookie(res);
-        res.clearCookie(AVATAR_COOKIE_NAME, getRefreshCookieOptions());
+        clearAvatarCookie(res);
+      } else {
+        console.info("[auth.refresh] cookie_present=true status=500 reason=UNEXPECTED_ERROR");
       }
       throw error;
     }
@@ -97,7 +106,7 @@ export function createAuthController(authService: AuthService) {
     const rawToken = readRefreshTokenFromRequest(req);
     await authService.logout(rawToken, req.authUser?.id);
     clearRefreshCookie(res);
-    res.clearCookie(AVATAR_COOKIE_NAME, getRefreshCookieOptions());
+    clearAvatarCookie(res);
     res.status(200).json({ message: "Logged out successfully" });
   };
 

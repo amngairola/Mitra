@@ -165,15 +165,19 @@ function parseGmailApiError(status: number, bodyText: string): AppError {
   );
 }
 
+export function getCanonicalGmailRedirectUri(config: GmailOAuthConfig): string {
+  return config.redirectUri.trim();
+}
+
 export function createDefaultGmailOAuthAdapter(config: GmailOAuthConfig): GmailOAuthAdapter {
-  const redirectUri = config.redirectUri.trim();
+  const redirectUri = getCanonicalGmailRedirectUri(config);
   const createClient = () =>
     new OAuth2Client(config.clientId.trim(), config.clientSecret.trim(), redirectUri);
 
   return {
     buildAuthorizationUrl(state: string) {
       const client = createClient();
-      return client.generateAuthUrl({
+      const authorizationUrl = client.generateAuthUrl({
         access_type: "offline",
         prompt: "consent",
         include_granted_scopes: false,
@@ -181,10 +185,18 @@ export function createDefaultGmailOAuthAdapter(config: GmailOAuthConfig): GmailO
         scope: GMAIL_SCOPES,
         state,
       });
+      const sentRedirectUri = new URL(authorizationUrl).searchParams.get("redirect_uri") ?? "";
+      console.info(
+        `[gmail.oauth] authorize env=${env.NODE_ENV} configuredRedirectUri=${redirectUri || "(unset)"} sentRedirectUri=${sentRedirectUri || "(unset)"}`,
+      );
+      return authorizationUrl;
     },
 
     async exchangeCode(code: string): Promise<ExchangedGmailTokens> {
       const client = createClient();
+      console.info(
+        `[gmail.oauth] token_exchange env=${env.NODE_ENV} configuredRedirectUri=${redirectUri || "(unset)"} sentRedirectUri=${redirectUri || "(unset)"}`,
+      );
       const { tokens } = await client.getToken({
         code,
         redirect_uri: redirectUri,
@@ -407,11 +419,15 @@ export class GmailService {
   async getStatus(userId: string): Promise<GmailConnectionStatusDTO> {
     const missingEnvVars = getMissingGmailEnvVars(this.config);
     const configErrors = getGmailConfigValidationErrors(this.config);
+    const canonicalRedirectUri = getCanonicalGmailRedirectUri(this.config);
     const connection = await this.repo.findByUserId(userId);
 
     return {
       configured: missingEnvVars.length === 0 && configErrors.length === 0,
       missingEnvVars,
+      redirectUri: canonicalRedirectUri || null,
+      redirectUriValid: Boolean(canonicalRedirectUri) && configErrors.length === 0,
+      configErrors,
       connected: Boolean(connection),
       gmailEmail: connection?.gmailEmail ?? null,
       scope: connection?.scope ?? null,

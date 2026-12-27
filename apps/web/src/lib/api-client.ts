@@ -73,9 +73,14 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   let response = await performFetch();
 
-  if (response.status === 401 && !skipAuth && !normalizedPath.startsWith("/api/auth/")) {
+  if (
+    response.status === 401 &&
+    !rest.signal?.aborted &&
+    !skipAuth &&
+    !normalizedPath.startsWith("/api/auth/")
+  ) {
     const refreshedToken = await refreshSessionFn();
-    if (refreshedToken) {
+    if (refreshedToken && !rest.signal?.aborted) {
       response = await performFetch(refreshedToken);
     }
   }

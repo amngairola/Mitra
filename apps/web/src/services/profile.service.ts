@@ -35,8 +35,8 @@ export interface ResumeUploadResponse {
 }
 
 export const profileService = {
-  get(): Promise<CareerProfileResponse> {
-    return apiClient.get<CareerProfileResponse>("/api/profile");
+  get(signal?: AbortSignal): Promise<CareerProfileResponse> {
+    return apiClient.get<CareerProfileResponse>("/api/profile", { signal });
   },
 
   update(input: UpdateProfileRequest) {

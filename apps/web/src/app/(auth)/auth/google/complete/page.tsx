@@ -10,7 +10,7 @@ import { authService } from "@/services/auth.service";
 
 export default function GoogleAuthCompletePage() {
   const router = useRouter();
-  const { setSession } = useAuth();
+  const { setSession, clearSession } = useAuth();
   const exchangedRef = useRef(false);
 
   useEffect(() => {
@@ -23,6 +23,7 @@ export default function GoogleAuthCompletePage() {
         setSession(auth);
         router.replace("/dashboard");
       } catch (error) {
+        clearSession();
         try {
           await nextAuthSignOut({ redirect: false });
         } catch {
@@ -43,7 +44,7 @@ export default function GoogleAuthCompletePage() {
         );
       }
     })();
-  }, [router, setSession]);
+  }, [router, setSession, clearSession]);
 
   return (
     <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-border bg-card p-10 text-center">

@@ -15,6 +15,10 @@ for (const warning of oauthValidation.warnings) {
   console.warn(`[startup.oauth] ${warning}`);
 }
 
+console.info(
+  `[startup.oauth] env=${env.NODE_ENV} gmailRedirectUri=${env.GMAIL_OAUTH_REDIRECT_URI || "(unset)"} valid=${oauthValidation.valid}`,
+);
+
 if (!oauthValidation.valid) {
   for (const err of oauthValidation.errors) {
     console.error(`[startup.oauth] ${err}`);

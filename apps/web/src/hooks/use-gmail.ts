@@ -2,20 +2,25 @@
 
 import type { CreateGmailDraftRequest, SendGmailEmailRequest } from "@applyflow/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { QUERY_CACHE_POLICY } from "@/lib/query-config";
 import { queryKeys } from "@/lib/query-keys";
 import { gmailService } from "@/services/gmail.service";
 
 export function useGmailStatus() {
   return useQuery({
     queryKey: queryKeys.gmail.status,
-    queryFn: () => gmailService.getStatus(),
+    queryFn: ({ signal }) => gmailService.getStatus(signal),
+    staleTime: QUERY_CACHE_POLICY.gmailStatus.staleTime,
+    gcTime: QUERY_CACHE_POLICY.gmailStatus.gcTime,
   });
 }
 
 export function useGmailLogs() {
   return useQuery({
     queryKey: queryKeys.gmail.logs,
-    queryFn: () => gmailService.listLogs(),
+    queryFn: ({ signal }) => gmailService.listLogs(signal),
+    staleTime: QUERY_CACHE_POLICY.gmailLogs.staleTime,
+    gcTime: QUERY_CACHE_POLICY.gmailLogs.gcTime,
   });
 }
 

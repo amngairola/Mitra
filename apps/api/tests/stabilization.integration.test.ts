@@ -272,18 +272,9 @@ describe("ApplyFlow Stabilization Suite", () => {
   });
 
   describe("3. Gmail OAuth redirect_uri consistency, startup validation, and logs", () => {
-    it("generates authorization URL and exchanges token using exact GMAIL_OAUTH_REDIRECT_URI", async () => {
+    it("generates authorization URL and exchanges token using exact GMAIL_OAUTH_REDIRECT_URI with safe diagnostic logs", async () => {
       const adapter = createDefaultGmailOAuthAdapter(GMAIL_CONFIG);
-      const authUrl = new URL(adapter.buildAuthorizationUrl("state-123"));
-      expect(authUrl.origin).toBe("https://accounts.google.com");
-      expect(authUrl.searchParams.get("redirect_uri")).toBe(
-        "http://localhost:4000/api/gmail/callback",
-      );
-      expect(authUrl.searchParams.get("client_id")).toBe(GMAIL_CONFIG.clientId);
-      expect(authUrl.searchParams.get("scope")).toContain(
-        "https://www.googleapis.com/auth/gmail.send",
-      );
-
+      const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
       const getTokenSpy = vi
         .spyOn(OAuth2Client.prototype, "getToken")
         .mockResolvedValue({
@@ -300,16 +291,55 @@ describe("ApplyFlow Stabilization Suite", () => {
         .mockResolvedValue({ data: { email: "real-test@example.com" } } as never);
 
       try {
+        const authUrl = new URL(adapter.buildAuthorizationUrl("state-123"));
+        expect(authUrl.origin).toBe("https://accounts.google.com");
+        const authRedirectUri = authUrl.searchParams.get("redirect_uri");
+        expect(authRedirectUri).toBe("http://localhost:4000/api/gmail/callback");
+        expect(authUrl.searchParams.get("client_id")).toBe(GMAIL_CONFIG.clientId);
+        expect(authUrl.searchParams.get("scope")).toContain(
+          "https://www.googleapis.com/auth/gmail.send",
+        );
+
         const exchanged = await adapter.exchangeCode("auth-code-abc");
         expect(exchanged.gmailEmail).toBe("real-test@example.com");
         expect(getTokenSpy).toHaveBeenCalledWith({
           code: "auth-code-abc",
-          redirect_uri: "http://localhost:4000/api/gmail/callback",
+          redirect_uri: authRedirectUri,
         });
+
+        const logs = infoSpy.mock.calls.map((c) => String(c[0]));
+        const authorizeLog = logs.find((l) => l.includes("[gmail.oauth] authorize"));
+        const exchangeLog = logs.find((l) => l.includes("[gmail.oauth] token_exchange"));
+        expect(authorizeLog).toContain("sentRedirectUri=http://localhost:4000/api/gmail/callback");
+        expect(exchangeLog).toContain("sentRedirectUri=http://localhost:4000/api/gmail/callback");
+        for (const log of [authorizeLog ?? "", exchangeLog ?? ""]) {
+          expect(log).not.toContain("test-client-secret");
+          expect(log).not.toContain("auth-code-abc");
+          expect(log).not.toContain("ya29.mock-access");
+          expect(log).not.toContain("1//mock-refresh");
+        }
       } finally {
+        infoSpy.mockRestore();
         getTokenSpy.mockRestore();
         verifyIdTokenSpy.mockRestore();
       }
+    });
+
+    it("exposes safe non-secret Gmail redirect URI diagnostics on GET /api/gmail/status", async () => {
+      const reg = await request(app).post("/api/auth/register").send({
+        name: "Diag User",
+        email: "diag@example.com",
+        password: "StrongPassword123",
+      });
+      const auth = { Authorization: `Bearer ${reg.body.accessToken as string}` };
+
+      const statusRes = await request(app).get("/api/gmail/status").set(auth);
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body.redirectUri).toBe("http://localhost:4000/api/gmail/callback");
+      expect(statusRes.body.redirectUriValid).toBe(true);
+      expect(statusRes.body.configErrors).toEqual([]);
+      expect(JSON.stringify(statusRes.body)).not.toContain("test-client-secret");
+      expect(JSON.stringify(statusRes.body)).not.toContain("encryption-key");
     });
 
     it("detects mixed-up NextAuth callback URLs and missing production OAuth config", () => {

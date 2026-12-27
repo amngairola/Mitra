@@ -31,6 +31,7 @@ import {
   parseResumeText,
   type ParsedResumeData,
 } from "../../utils/resumeParser.js";
+import { repairUserProfileRecords, type ProfileRepairReport } from "./profileRepair.js";
 
 function toDateOrNull(value: string | null | undefined): Date | null {
   if (!value) return null;
@@ -387,6 +388,10 @@ export class ProfileService {
   async getLatestResume(userId: string): Promise<ResumeDTO | null> {
     const resume = await this.repo.getLatestResume(userId);
     return resume ? toResumeDTO(resume) : null;
+  }
+
+  async repairClassification(userId: string): Promise<ProfileRepairReport> {
+    return repairUserProfileRecords(userId, this.repo, this.storage);
   }
 
   // Media

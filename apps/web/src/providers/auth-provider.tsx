@@ -13,31 +13,49 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { bindAuthTokenHandlers } from "@/lib/api-client";
+import { ApiClientError, bindAuthTokenHandlers } from "@/lib/api-client";
 import { runSingleFlightRefresh } from "@/lib/single-flight-refresh";
 import { authService } from "@/services/auth.service";
 
-export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
+export type AuthStatus = "loading" | "authenticated" | "unauthenticated" | "error";
 
 interface AuthContextValue {
   user: PublicUser | null;
   accessToken: string | null;
   status: AuthStatus;
+  authError: string | null;
   explicitLogout: boolean;
   setSession: (auth: AuthResponse) => void;
+  clearSession: () => void;
   refreshSession: () => Promise<boolean>;
+  retrySessionRestore: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+function isDefinitiveAuthFailure(error: unknown): boolean {
+  return error instanceof ApiClientError && (error.status === 401 || error.status === 403);
+}
+
+function getSafeRestoreReason(error: unknown): string {
+  if (error instanceof ApiClientError) {
+    if (error.status === 401 || error.status === 403) return error.code;
+    if (error.status >= 500) return "backend_unavailable";
+    return `http_${error.status}`;
+  }
+  return "network_error";
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [user, setUser] = useState<PublicUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
+  const [authError, setAuthError] = useState<string | null>(null);
   const [explicitLogout, setExplicitLogout] = useState(false);
   const accessTokenRef = useRef<string | null>(null);
+  const currentUserIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const sessionEpochRef = useRef(0);
 
@@ -48,27 +66,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const setSession = useCallback((auth: AuthResponse) => {
-    sessionEpochRef.current += 1;
-    accessTokenRef.current = auth.accessToken;
-    setExplicitLogout(false);
-    setUser(auth.user);
-    setAccessToken(auth.accessToken);
-    setStatus("authenticated");
-  }, []);
+  const setSession = useCallback(
+    (auth: AuthResponse) => {
+      if (currentUserIdRef.current && currentUserIdRef.current !== auth.user.id) {
+        queryClient.clear();
+      }
+      currentUserIdRef.current = auth.user.id;
+      sessionEpochRef.current += 1;
+      accessTokenRef.current = auth.accessToken;
+      setExplicitLogout(false);
+      setAuthError(null);
+      setUser(auth.user);
+      setAccessToken(auth.accessToken);
+      setStatus("authenticated");
+    },
+    [queryClient],
+  );
 
   const clearLocalSession = useCallback(
     (isExplicitLogout = false) => {
+      currentUserIdRef.current = null;
       sessionEpochRef.current += 1;
       accessTokenRef.current = null;
       setExplicitLogout(isExplicitLogout);
+      setAuthError(null);
       setUser(null);
       setAccessToken(null);
       setStatus("unauthenticated");
       queryClient.clear();
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.removeItem("applyflow_composer_draft");
+        } catch {
+          // Ignore storage restrictions.
+        }
+      }
     },
     [queryClient],
   );
+
+  const clearSession = useCallback(() => {
+    clearLocalSession(false);
+  }, [clearLocalSession]);
 
   const refreshAccessToken = useCallback(async (): Promise<string | null> => {
     const startEpoch = sessionEpochRef.current;
@@ -83,9 +122,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         accessTokenRef.current = refreshed.accessToken;
       }
       return refreshed.accessToken;
-    } catch {
+    } catch (error) {
       if (sessionEpochRef.current === startEpoch && mountedRef.current) {
-        clearLocalSession(false);
+        if (isDefinitiveAuthFailure(error)) {
+          console.info(`[auth.restore] refresh_failed reason=${getSafeRestoreReason(error)}`);
+          clearLocalSession(false);
+        } else {
+          // Do not destroy a potentially valid refresh session on temporary network/5xx failure.
+          console.info(`[auth.restore] refresh_transient_failure reason=${getSafeRestoreReason(error)}`);
+        }
       }
       return null;
     }
@@ -94,6 +139,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshSession = useCallback(async () => {
     return Boolean(await refreshAccessToken());
   }, [refreshAccessToken]);
+
+  const restoreSession = useCallback(
+    async (isActive: () => boolean = () => mountedRef.current) => {
+      const startEpoch = sessionEpochRef.current;
+      if (isActive()) {
+        setStatus("loading");
+        setAuthError(null);
+      }
+      console.info("[auth.restore] started");
+
+      try {
+        const refreshed = await runSingleFlightRefresh(() => authService.refresh());
+        console.info(
+          `[auth.restore] refresh_request_status=200 access_token_received=${Boolean(refreshed?.accessToken)} user_restored=${Boolean(refreshed?.user?.id)}`,
+        );
+
+        if (!isActive() || sessionEpochRef.current !== startEpoch) {
+          return;
+        }
+
+        if (!refreshed?.accessToken || !refreshed?.user?.id) {
+          console.info("[auth.restore] completed=error reason=invalid_backend_response");
+          setStatus("error");
+          setAuthError("Received an invalid session response. Please try again.");
+          return;
+        }
+
+        setSession(refreshed);
+        console.info("[auth.restore] completed=authenticated");
+      } catch (error) {
+        if (!isActive() || sessionEpochRef.current !== startEpoch) {
+          return;
+        }
+
+        const reason = getSafeRestoreReason(error);
+        const statusCode = error instanceof ApiClientError ? error.status : "network";
+        console.info(`[auth.restore] refresh_request_status=${statusCode} reason=${reason}`);
+
+        if (isDefinitiveAuthFailure(error)) {
+          clearLocalSession(false);
+          console.info(`[auth.restore] completed=unauthenticated reason=${reason}`);
+        } else {
+          // Keep status recoverable instead of logging out on temporary backend/network outages.
+          setStatus("error");
+          setAuthError("Unable to reach the server to restore your session. Please try again.");
+          console.info(`[auth.restore] completed=error reason=${reason}`);
+        }
+      }
+    },
+    [setSession, clearLocalSession],
+  );
+
+  const retrySessionRestore = useCallback(async () => {
+    await restoreSession(() => mountedRef.current);
+  }, [restoreSession]);
 
   useEffect(() => {
     bindAuthTokenHandlers({
@@ -130,37 +230,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     let active = true;
-    const startEpoch = sessionEpochRef.current;
-
-    (async () => {
-      try {
-        const refreshed = await runSingleFlightRefresh(() => authService.refresh());
-        if (active && sessionEpochRef.current === startEpoch) {
-          setSession(refreshed);
-        }
-      } catch {
-        if (active && sessionEpochRef.current === startEpoch) {
-          clearLocalSession(false);
-        }
-      }
-    })();
+    void restoreSession(() => active);
 
     return () => {
       active = false;
     };
-  }, [setSession, clearLocalSession]);
+  }, [restoreSession]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
       accessToken,
       status,
+      authError,
       explicitLogout,
       setSession,
+      clearSession,
       refreshSession,
+      retrySessionRestore,
       logout,
     }),
-    [user, accessToken, status, explicitLogout, setSession, refreshSession, logout],
+    [
+      user,
+      accessToken,
+      status,
+      authError,
+      explicitLogout,
+      setSession,
+      clearSession,
+      refreshSession,
+      retrySessionRestore,
+      logout,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

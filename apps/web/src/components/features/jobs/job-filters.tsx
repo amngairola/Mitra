@@ -1,7 +1,7 @@
 "use client";
 
 import { JOB_STATUS_VALUES, type JobStatus } from "@applyflow/shared";
-import { LayoutGrid, List, Search, X } from "lucide-react";
+import { LayoutGrid, List, Loader2, Search, X } from "lucide-react";
 import { JOB_STATUS_LABELS } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,6 +25,7 @@ interface JobFiltersBarProps {
   viewMode: "cards" | "table";
   onViewModeChange: (mode: "cards" | "table") => void;
   totalMatching: number;
+  isSearching?: boolean;
 }
 
 export function JobFiltersBar({
@@ -33,6 +34,7 @@ export function JobFiltersBar({
   viewMode,
   onViewModeChange,
   totalMatching,
+  isSearching = false,
 }: JobFiltersBarProps) {
   const hasActiveFilters = Boolean(filters.search.trim()) || filters.status !== "ALL";
 
@@ -40,7 +42,11 @@ export function JobFiltersBar({
     <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 lg:flex-row lg:items-center lg:justify-between">
       <div className="flex flex-1 flex-col gap-3 sm:flex-row sm:items-center">
         <div className="relative flex-1 min-w-[200px]">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+          {isSearching ? (
+            <Loader2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-primary" />
+          ) : (
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+          )}
           <Input
             value={filters.search}
             onChange={(event) => onChange({ ...filters, search: event.target.value })}

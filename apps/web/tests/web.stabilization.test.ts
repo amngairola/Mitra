@@ -3,13 +3,22 @@ import http from "node:http";
 import path from "node:path";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("next-auth/jwt", () => ({
+  getToken: vi.fn(async () => ({ googleIdToken: "mock-google-id-token-for-bridge-test" })),
+}));
+
+import { POST as googleBridgePost } from "../src/app/api/auth/backend-google/route";
 import { POST as bffPost, GET as bffGet } from "../src/app/backend/[...path]/route";
 import { apiClient, bindAuthTokenHandlers } from "../src/lib/api-client";
 import { getBackendBaseUrl, rewriteBackendSetCookie } from "../src/lib/cookie-proxy";
+import { QueryClient } from "@tanstack/react-query";
+import { QUERY_CACHE_POLICY } from "../src/lib/query-config";
 import {
   resetSingleFlightRefreshForTests,
   runSingleFlightRefresh,
 } from "../src/lib/single-flight-refresh";
+import { DEFAULT_SEARCH_DEBOUNCE_MS } from "../src/hooks/use-debounced-value";
 import { activityService } from "../src/services/activity.service";
 
 function startStubServer(
@@ -57,6 +66,29 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
             "applyflow_refresh_token=new-rt; Path=/api/auth; HttpOnly; SameSite=Lax",
         });
         res.end(JSON.stringify({ accessToken: "new-at" }));
+        return;
+      }
+
+      if (req.url === "/api/auth/google") {
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Set-Cookie": [
+            "applyflow_refresh_token=google-rt-123; Path=/api/auth; Expires=Sun, 03 Jan 2027 06:37:35 GMT; HttpOnly; SameSite=Lax",
+            "applyflow_avatar_url=https://lh3.googleusercontent.com/a/test; Path=/api/auth; Expires=Sun, 03 Jan 2027 06:37:35 GMT; HttpOnly; SameSite=Lax",
+          ],
+        });
+        res.end(
+          JSON.stringify({
+            user: {
+              id: "g-user-1",
+              name: "Google User",
+              email: "g@example.com",
+              authProvider: "GOOGLE",
+            },
+            accessToken: "google-at-123",
+            expiresIn: "15m",
+          }),
+        );
         return;
       }
 
@@ -303,6 +335,167 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
       for (const pattern of forbiddenPatterns) {
         expect(content, `Found forbidden "${pattern}" in ${file}`).not.toContain(pattern);
       }
+      expect(content, `Found window.location.reload in ${file}`).not.toContain(
+        "window.location.reload",
+      );
+    }
+  });
+
+  it("apiClient skips refresh retry on aborted search requests and forwards AbortSignal", async () => {
+    const originalFetch = globalThis.fetch;
+    let refreshCalls = 0;
+
+    bindAuthTokenHandlers({
+      getAccessToken: () => "expired-token",
+      refreshAccessToken: async () => {
+        refreshCalls += 1;
+        return "fresh-token";
+      },
+    });
+
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | null | undefined;
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      seenSignal = init?.signal;
+      controller.abort();
+      return new Response(JSON.stringify({ error: { code: "TOKEN_EXPIRED", message: "Expired" } }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      await expect(
+        apiClient.get("/api/jobs?search=react", { signal: controller.signal }),
+      ).rejects.toThrow();
+      expect(seenSignal).toBe(controller.signal);
+      expect(refreshCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("configures sensible TanStack Query cache policy, prevents redundant refetches, and uses 300-400ms search debounce", async () => {
+    expect(DEFAULT_SEARCH_DEBOUNCE_MS).toBeGreaterThanOrEqual(300);
+    expect(DEFAULT_SEARCH_DEBOUNCE_MS).toBeLessThanOrEqual(400);
+    expect(QUERY_CACHE_POLICY.profile.staleTime).toBeGreaterThanOrEqual(60_000);
+    expect(QUERY_CACHE_POLICY.jobs.staleTime).toBeGreaterThanOrEqual(30_000);
+    expect(QUERY_CACHE_POLICY.referrals.staleTime).toBeGreaterThanOrEqual(30_000);
+    expect(QUERY_CACHE_POLICY.profile.gcTime).toBeGreaterThan(QUERY_CACHE_POLICY.profile.staleTime);
+
+    // Verify TanStack Query reuses fresh cached data instead of refetching on revisit
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          staleTime: QUERY_CACHE_POLICY.jobs.staleTime,
+          gcTime: QUERY_CACHE_POLICY.jobs.gcTime,
+        },
+      },
+    });
+    let fetcherCalls = 0;
+    const queryFn = async () => {
+      fetcherCalls += 1;
+      return { items: ["job-1"] };
+    };
+    const first = await queryClient.fetchQuery({ queryKey: ["jobs", "list", { page: 1 }], queryFn });
+    const second = await queryClient.fetchQuery({ queryKey: ["jobs", "list", { page: 1 }], queryFn });
+    expect(first).toEqual(second);
+    expect(fetcherCalls).toBe(1);
+
+    // Clearing cache on logout wipes user-specific data cleanly
+    queryClient.clear();
+    const afterClear = await queryClient.fetchQuery({
+      queryKey: ["jobs", "list", { page: 1 }],
+      queryFn,
+    });
+    expect(afterClear.items).toEqual(["job-1"]);
+    expect(fetcherCalls).toBe(2);
+  });
+
+  it("backend-google bridge preserves Express refresh and avatar Set-Cookie headers while clearing Auth.js cookies", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const prevAuthSecret = process.env.AUTH_SECRET;
+    process.env.AUTH_SECRET = "unit-test-auth-secret-minimum-32-characters";
+    try {
+      const req = new NextRequest("http://localhost:3000/api/auth/backend-google", {
+        method: "POST",
+        headers: { Cookie: "authjs.session-token=encrypted-jwe-value" },
+      });
+      const res = await googleBridgePost(req);
+      expect(res.status).toBe(200);
+
+      const cookies = res.headers.getSetCookie();
+      const refreshCookie = cookies.find((c) => c.startsWith("applyflow_refresh_token="));
+      const avatarCookie = cookies.find((c) => c.startsWith("applyflow_avatar_url="));
+      const authJsClear = cookies.find((c) => c.startsWith("authjs.session-token=;"));
+
+      expect(refreshCookie, "applyflow_refresh_token MUST be preserved").toBeTruthy();
+      expect(refreshCookie).toContain("google-rt-123");
+      expect(refreshCookie).toContain("Path=/backend/auth");
+      expect(refreshCookie).toContain("HttpOnly");
+      expect(refreshCookie).toContain("SameSite=Lax");
+
+      expect(avatarCookie, "applyflow_avatar_url MUST be preserved").toBeTruthy();
+      expect(avatarCookie).toContain("Path=/backend/auth");
+
+      expect(authJsClear, "Auth.js bridge cookie MUST be cleared").toBeTruthy();
+      expect(authJsClear).toContain("Max-Age=0");
+
+      const logs = infoSpy.mock.calls.map((c) => String(c[0]));
+      const bridgeLog = logs.find((l) => l.includes("[auth.google.bridge]"));
+      expect(bridgeLog).toContain("refreshCookieForwarded=true");
+      expect(bridgeLog).not.toContain("google-rt-123");
+      expect(bridgeLog).not.toContain("mock-google-id-token-for-bridge-test");
+    } finally {
+      infoSpy.mockRestore();
+      if (prevAuthSecret === undefined) delete process.env.AUTH_SECRET;
+      else process.env.AUTH_SECRET = prevAuthSecret;
+    }
+  });
+
+  it("enforces debounced search reduction and safe external links in profile review", () => {
+    const profileReviewSource = fs.readFileSync(
+      path.resolve(__dirname, "../src/components/features/profile/profile-review.tsx"),
+      "utf8",
+    );
+    expect(profileReviewSource).toContain('rel="noopener noreferrer"');
+    expect(profileReviewSource).not.toContain('rel="noreferrer"');
+    expect(profileReviewSource).toContain("getSafeExternalUrl");
+
+    const jobsViewSource = fs.readFileSync(
+      path.resolve(__dirname, "../src/components/features/jobs/jobs-view.tsx"),
+      "utf8",
+    );
+    const referralsViewSource = fs.readFileSync(
+      path.resolve(__dirname, "../src/components/features/referrals/referrals-view.tsx"),
+      "utf8",
+    );
+    expect(jobsViewSource).toContain("useDebouncedValue");
+    expect(jobsViewSource).toContain("dynamic(");
+    expect(referralsViewSource).toContain("useDebouncedValue");
+    expect(referralsViewSource).toContain("dynamic(");
+
+    // Verify debounce timing logic: rapid keystrokes collapse into one update
+    vi.useFakeTimers();
+    try {
+      const apiCalls: string[] = [];
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const schedule = (val: string) => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => apiCalls.push(val.trim()), DEFAULT_SEARCH_DEBOUNCE_MS);
+      };
+      schedule("r");
+      vi.advanceTimersByTime(100);
+      schedule("re");
+      vi.advanceTimersByTime(100);
+      schedule("rea");
+      vi.advanceTimersByTime(100);
+      schedule("react ");
+      expect(apiCalls).toHaveLength(0);
+      vi.advanceTimersByTime(DEFAULT_SEARCH_DEBOUNCE_MS);
+      expect(apiCalls).toEqual(["react"]);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

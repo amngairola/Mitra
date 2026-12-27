@@ -81,13 +81,30 @@ async function proxyRequest(
     if (contentType) responseHeaders.set("content-type", contentType);
     const location = backendResponse.headers.get("location");
     if (location) responseHeaders.set("location", location);
+    responseHeaders.set(
+      "cache-control",
+      backendResponse.headers.get("cache-control") ?? "no-store",
+    );
 
     const setCookies =
       typeof backendResponse.headers.getSetCookie === "function"
         ? backendResponse.headers.getSetCookie()
         : [];
+    let cookiePathRewritten = false;
+    let refreshSetCookieForwarded = false;
     for (const cookieHeader of setCookies) {
-      responseHeaders.append("Set-Cookie", rewriteBackendSetCookie(cookieHeader));
+      const rewritten = rewriteBackendSetCookie(cookieHeader);
+      if (rewritten !== cookieHeader) cookiePathRewritten = true;
+      if (/^applyflow_refresh_token=/i.test(rewritten)) refreshSetCookieForwarded = true;
+      responseHeaders.append("Set-Cookie", rewritten);
+    }
+
+    if (segments[0] === "auth" && segments[1] === "refresh") {
+      const incomingCookieHeader = req.headers.get("cookie") ?? "";
+      const hasRefreshCookie = /(?:^|;\s*)applyflow_refresh_token=/i.test(incomingCookieHeader);
+      console.info(
+        `[auth.restore.bff] refresh_cookie_present=${hasRefreshCookie} status=${backendResponse.status} set_cookie_forwarded=${refreshSetCookieForwarded} cookie_path_rewritten=${cookiePathRewritten}`,
+      );
     }
 
     if (backendResponse.status === 204 || backendResponse.status === 304) {

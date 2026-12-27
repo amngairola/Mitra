@@ -5,6 +5,7 @@ import { env } from "../config/env.js";
 
 export interface ResumeStorage {
   savePdf(userId: string, buffer: Buffer): Promise<string>;
+  readFile?(fileUrl: string): Promise<Buffer | null>;
   deleteFile(fileUrl: string): Promise<void>;
 }
 
@@ -25,6 +26,21 @@ export const localDiskResumeStorage: ResumeStorage = {
 
     await fs.writeFile(destination, buffer, { mode: 0o600 });
     return `${RESUME_URL_PREFIX}${fileName}`;
+  },
+
+  async readFile(fileUrl: string): Promise<Buffer | null> {
+    if (!fileUrl.startsWith(RESUME_URL_PREFIX)) return null;
+    const fileName = path.basename(fileUrl);
+    const baseDir = path.resolve(process.cwd(), env.UPLOAD_DIR);
+    const targetPath = path.resolve(baseDir, fileName);
+
+    if (!targetPath.startsWith(baseDir + path.sep)) return null;
+
+    try {
+      return await fs.readFile(targetPath);
+    } catch {
+      return null;
+    }
   },
 
   async deleteFile(fileUrl: string): Promise<void> {

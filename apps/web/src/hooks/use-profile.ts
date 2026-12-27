@@ -12,18 +12,16 @@ import type {
   UpdateProjectRequest,
 } from "@applyflow/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { QUERY_CACHE_POLICY } from "@/lib/query-config";
 import { queryKeys } from "@/lib/query-keys";
 import { profileService } from "@/services/profile.service";
-
-function useInvalidateProfile() {
-  const queryClient = useQueryClient();
-  return () => void queryClient.invalidateQueries({ queryKey: queryKeys.profile.current });
-}
 
 export function useProfile() {
   return useQuery({
     queryKey: queryKeys.profile.current,
-    queryFn: () => profileService.get(),
+    queryFn: ({ signal }) => profileService.get(signal),
+    staleTime: QUERY_CACHE_POLICY.profile.staleTime,
+    gcTime: QUERY_CACHE_POLICY.profile.gcTime,
   });
 }
 
@@ -47,35 +45,12 @@ export function useUpdateProfile() {
 }
 
 export function useUploadResume() {
-  const invalidate = useInvalidateProfile();
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (file: File) => profileService.uploadResume(file),
-    onSuccess: invalidate,
-  });
-}
-
-export function useCreateSkill() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (name: string) => profileService.createSkill(name),
-    onSuccess: (skill) => {
-      queryClient.setQueryData<CareerProfileResponse>(queryKeys.profile.current, (prev) =>
-        prev ? { ...prev, skills: [...prev.skills, skill] } : prev,
-      );
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.profile.current });
-    },
-  });
-}
-
-export function useDeleteSkill() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => profileService.deleteSkill(id),
-    onSuccess: (_void, id) => {
-      queryClient.setQueryData<CareerProfileResponse>(queryKeys.profile.current, (prev) =>
-        prev ? { ...prev, skills: prev.skills.filter((s) => s.id !== id) } : prev,
-      );
-      void queryClient.invalidateQueries({ queryKey: queryKeys.profile.current });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.activity.all });
     },
   });
 }

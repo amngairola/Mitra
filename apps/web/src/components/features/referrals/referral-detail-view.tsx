@@ -36,6 +36,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useDeleteReferral, useReferral, useUpdateReferral } from "@/hooks/use-referrals";
 import { ApiClientError } from "@/lib/api-client";
 import { formatShortDate, getInitials } from "@/lib/format";
+import { getSafeExternalUrl } from "@/lib/utils";
 
 const editReferralSchema = z.object({
   name: z.string().trim().min(1, "Contact name is required").max(160),
@@ -294,17 +295,19 @@ export function ReferralDetailView({ referralId }: { referralId: string }) {
                     <ExternalLink className="h-3.5 w-3.5 text-zinc-500" />
                     LinkedIn Profile
                   </p>
-                  {contact.linkedinUrl ? (
+                  {getSafeExternalUrl(contact.linkedinUrl) ? (
                     <a
-                      href={contact.linkedinUrl}
+                      href={getSafeExternalUrl(contact.linkedinUrl)!}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="text-sm font-medium text-primary hover:underline break-all"
                     >
                       {contact.linkedinUrl}
                     </a>
                   ) : (
-                    <p className="text-sm font-medium text-foreground">Not provided</p>
+                    <p className="text-sm font-medium text-foreground">
+                      {contact.linkedinUrl || "Not provided"}
+                    </p>
                   )}
                 </div>
               </div>

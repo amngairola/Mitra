@@ -5,12 +5,12 @@ import { referralsService } from "@/services/referrals.service";
 import type { ActivityItem } from "@/types";
 
 export const activityService = {
-  async list(): Promise<ActivityItem[]> {
+  async list(signal?: AbortSignal): Promise<ActivityItem[]> {
     const [jobsRes, referralsRes, gmailLogs, profile] = await Promise.all([
-      jobsService.list({ page: 1, limit: 25, sort: "newest" }),
-      referralsService.list({ page: 1, limit: 25 }),
-      gmailService.listLogs(),
-      profileService.get(),
+      jobsService.list({ page: 1, limit: 25, sort: "newest" }, signal),
+      referralsService.list({ page: 1, limit: 25 }, signal),
+      gmailService.listLogs(signal),
+      profileService.get(signal),
     ]);
 
     const items: ActivityItem[] = [];

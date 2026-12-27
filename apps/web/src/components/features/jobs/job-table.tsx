@@ -23,6 +23,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatRelativeDate } from "@/lib/format";
+import { getSafeExternalUrl } from "@/lib/utils";
 
 interface JobTableProps {
   jobs: JobDTO[];
@@ -93,9 +94,14 @@ export function JobTable({ jobs, onStatusChange, onDeleteRequest }: JobTableProp
               </TableCell>
               <TableCell className="text-right">
                 <div className="inline-flex items-center justify-end gap-1">
-                  {job.jobUrl && (
+                  {getSafeExternalUrl(job.jobUrl) && (
                     <Button variant="ghost" size="icon" className="h-8 w-8" asChild>
-                      <a href={job.jobUrl} target="_blank" rel="noreferrer" aria-label="Open external URL">
+                      <a
+                        href={getSafeExternalUrl(job.jobUrl)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="Open external URL"
+                      >
                         <ExternalLink className="h-3.5 w-3.5" />
                       </a>
                     </Button>

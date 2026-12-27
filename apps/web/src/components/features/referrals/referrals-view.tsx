@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Loader2,
   Mail,
   Plus,
   Search,
@@ -13,10 +14,10 @@ import {
   Users,
   X,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AddReferralDialog } from "@/components/features/referrals/add-referral-dialog";
 import { ConfirmDeleteDialog } from "@/components/shared/confirm-delete-dialog";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
@@ -35,9 +36,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useDeleteReferral, useReferrals } from "@/hooks/use-referrals";
 import { ApiClientError } from "@/lib/api-client";
 import { formatRelativeDate, getInitials } from "@/lib/format";
+import { getSafeExternalUrl } from "@/lib/utils";
+
+const AddReferralDialog = dynamic(
+  () =>
+    import("@/components/features/referrals/add-referral-dialog").then((m) => m.AddReferralDialog),
+  { ssr: false },
+);
 
 const PAGE_LIMIT = 9;
 
@@ -48,10 +57,18 @@ export function ReferralsView() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [contactToDelete, setContactToDelete] = useState<ReferralContactDTO | null>(null);
 
+  const trimmedSearch = search.trim();
+  const debouncedSearch = useDebouncedValue(trimmedSearch, 350);
+  const isDebouncing = trimmedSearch !== debouncedSearch;
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch]);
+
   const referralsQuery = useReferrals({
     page,
     limit: PAGE_LIMIT,
-    search: search.trim() || undefined,
+    search: debouncedSearch || undefined,
     company: companyFilter === "ALL" ? undefined : companyFilter,
   });
 
@@ -72,7 +89,6 @@ export function ReferralsView() {
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
-    setPage(1);
   };
 
   const handleCompanyChange = (value: string) => {
@@ -131,7 +147,11 @@ export function ReferralsView() {
           <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-1 flex-col gap-3 sm:flex-row sm:items-center">
               <div className="relative flex-1 max-w-md">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                {isDebouncing || (referralsQuery.isFetching && !referralsQuery.isLoading) ? (
+                  <Loader2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-primary" />
+                ) : (
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                )}
                 <Input
                   value={search}
                   onChange={(event) => handleSearchChange(event.target.value)}
@@ -242,12 +262,12 @@ export function ReferralsView() {
                         Added {formatRelativeDate(contact.createdAt)}
                       </span>
                       <div className="flex items-center gap-1">
-                        {contact.linkedinUrl && (
+                        {getSafeExternalUrl(contact.linkedinUrl) && (
                           <Button variant="ghost" size="icon" className="h-7 w-7" asChild>
                             <a
-                              href={contact.linkedinUrl}
+                              href={getSafeExternalUrl(contact.linkedinUrl)!}
                               target="_blank"
-                              rel="noreferrer"
+                              rel="noopener noreferrer"
                               aria-label={`LinkedIn profile of ${contact.name}`}
                             >
                               <ExternalLink className="h-3.5 w-3.5" />
@@ -304,7 +324,7 @@ export function ReferralsView() {
         </>
       )}
 
-      <AddReferralDialog open={dialogOpen} onOpenChange={setDialogOpen} />
+      {dialogOpen && <AddReferralDialog open={dialogOpen} onOpenChange={setDialogOpen} />}
 
       <ConfirmDeleteDialog
         open={Boolean(contactToDelete)}

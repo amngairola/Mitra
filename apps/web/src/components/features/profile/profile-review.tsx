@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { formatShortDate, getInitials } from "@/lib/format";
+import { getSafeExternalUrl } from "@/lib/utils";
 import { useAuth } from "@/providers/auth-provider";
 
 function formatDateRange(start: string | null, end: string | null): string {
@@ -145,7 +146,10 @@ export function ProfileReview({ data }: { data: CareerProfileResponse }) {
           {projects.length === 0 ? (
             <p className="text-xs text-muted-foreground">No projects added yet.</p>
           ) : (
-            projects.map((project) => (
+            projects.map((project) => {
+            const safeGithubUrl = getSafeExternalUrl(project.githubUrl);
+            const safeProjectUrl = getSafeExternalUrl(project.projectUrl);
+            return (
               <div
                 key={project.id}
                 className="rounded-lg border border-border bg-[#111114] p-4 space-y-2"
@@ -153,22 +157,22 @@ export function ProfileReview({ data }: { data: CareerProfileResponse }) {
                 <div className="flex items-start justify-between gap-2">
                   <p className="text-sm font-semibold text-foreground">{project.name}</p>
                   <div className="flex items-center gap-2">
-                    {project.projectUrl && (
+                    {safeProjectUrl && (
                       <a
-                        href={project.projectUrl}
+                        href={safeProjectUrl}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="text-zinc-400 hover:text-primary"
                         aria-label={`Open ${project.name}`}
                       >
                         <ExternalLink className="h-4 w-4" />
                       </a>
                     )}
-                    {project.githubUrl && (
+                    {safeGithubUrl && (
                       <a
-                        href={project.githubUrl}
+                        href={safeGithubUrl}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="text-[11px] text-primary hover:underline"
                       >
                         GitHub
@@ -184,19 +188,19 @@ export function ProfileReview({ data }: { data: CareerProfileResponse }) {
                 <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-line">
                   {project.description}
                 </p>
-                {(project.githubUrl || project.projectUrl) && (
+                {(safeGithubUrl || safeProjectUrl) && (
                   <div className="flex flex-wrap gap-2 pt-1">
-                    {project.githubUrl && (
+                    {safeGithubUrl && (
                       <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
-                        <a href={project.githubUrl} target="_blank" rel="noopener noreferrer">
+                        <a href={safeGithubUrl} target="_blank" rel="noopener noreferrer">
                           <Github className="h-3.5 w-3.5" />
                           GitHub
                         </a>
                       </Button>
                     )}
-                    {project.projectUrl && (
+                    {safeProjectUrl && (
                       <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
-                        <a href={project.projectUrl} target="_blank" rel="noopener noreferrer">
+                        <a href={safeProjectUrl} target="_blank" rel="noopener noreferrer">
                           <ExternalLink className="h-3.5 w-3.5" />
                           Live Demo
                         </a>
@@ -205,7 +209,8 @@ export function ProfileReview({ data }: { data: CareerProfileResponse }) {
                   </div>
                 )}
               </div>
-            ))
+            );
+          })
           )}
         </CardContent>
       </Card>
@@ -243,23 +248,28 @@ export function ProfileReview({ data }: { data: CareerProfileResponse }) {
             {introVideos.length === 0 && projectVideos.length === 0 ? (
               <p className="text-xs text-muted-foreground">No video links added yet.</p>
             ) : (
-              media.map((video) => (
-                <div key={video.id} className="rounded-lg border border-border bg-[#111114] p-3.5">
-                  <p className="text-[11px] uppercase tracking-wider text-zinc-500">
-                    {video.type === "INTRO_VIDEO" ? "Introduction Video" : "Project Demo"}
-                  </p>
-                  <p className="text-xs font-medium text-foreground mt-0.5">{video.title}</p>
-                  <a
-                    href={video.mediaUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-0.5 inline-flex items-center gap-1.5 text-xs text-primary hover:underline break-all"
-                  >
-                    {video.mediaUrl}
-                    <ExternalLink className="h-3 w-3 shrink-0" />
-                  </a>
-                </div>
-              ))
+              media.map((video) => {
+                const safeMediaUrl = getSafeExternalUrl(video.mediaUrl);
+                return (
+                  <div key={video.id} className="rounded-lg border border-border bg-[#111114] p-3.5">
+                    <p className="text-[11px] uppercase tracking-wider text-zinc-500">
+                      {video.type === "INTRO_VIDEO" ? "Introduction Video" : "Project Demo"}
+                    </p>
+                    <p className="text-xs font-medium text-foreground mt-0.5">{video.title}</p>
+                    {safeMediaUrl && (
+                      <a
+                        href={safeMediaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-0.5 inline-flex items-center gap-1.5 text-xs text-primary hover:underline break-all"
+                      >
+                        {safeMediaUrl}
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </a>
+                    )}
+                  </div>
+                );
+              })
             )}
           </CardContent>
         </Card>

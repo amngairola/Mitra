@@ -25,13 +25,19 @@ function buildQueryString(params: ReferralsQueryParams): string {
 }
 
 export const referralsService = {
-  list(params: ReferralsQueryParams = {}): Promise<PaginatedReferralsResponse> {
-    return apiClient.get<PaginatedReferralsResponse>(`/api/referrals${buildQueryString(params)}`);
+  list(
+    params: ReferralsQueryParams = {},
+    signal?: AbortSignal,
+  ): Promise<PaginatedReferralsResponse> {
+    return apiClient.get<PaginatedReferralsResponse>(`/api/referrals${buildQueryString(params)}`, {
+      signal,
+    });
   },
 
-  async getById(id: string): Promise<ReferralContactDTO> {
+  async getById(id: string, signal?: AbortSignal): Promise<ReferralContactDTO> {
     const res = await apiClient.get<{ referral: ReferralContactDTO }>(
       `/api/referrals/${encodeURIComponent(id)}`,
+      { signal },
     );
     return res.referral;
   },

@@ -123,6 +123,7 @@ const KNOWN_SKILLS = [
   "Vitest",
   "Playwright",
   "Zod",
+  "MERN Stack",
   "GenAI",
   "OAuth 2.0",
   "JWT",
@@ -969,23 +970,44 @@ export function parseResumeText(rawText: string, lineLinks: PdfLineLink[] = []):
       }
     }
 
-    const bodyLines = block.lines
-      .filter((l) => !/^https?:\/\//i.test(l) && !isLinkLabelOnlyLine(l))
-      .map((l) => {
-        const cleaned = cleanLinkSuffixes(stripBullet(l));
-        return cleaned;
-      })
-      .filter(Boolean);
-
-    const descParts = [...headerParts.slice(1), ...bodyLines]
-      .join(" ")
+    // Preserve subtitle + clean bullet lines without smashing bullets into a wall of text.
+    const cleanHeaderTitle = headerParts
+      .slice(1)
+      .filter((part) => !looksLikeTechStackLine(part))
+      .join(" — ")
       .replace(/https?:\/\/\S+/gi, "")
       .replace(/\s{2,}/g, " ")
       .trim();
 
+    const bullets: string[] = [];
+    for (const rawLine of block.lines) {
+      if (/^https?:\/\//i.test(rawLine) || isLinkLabelOnlyLine(rawLine)) continue;
+      if (isBulletLine(rawLine)) {
+        const cleaned = cleanLinkSuffixes(stripBullet(rawLine));
+        if (cleaned) bullets.push(cleaned);
+      } else {
+        const cleaned = cleanLinkSuffixes(rawLine);
+        if (!cleaned) continue;
+        if (bullets.length > 0) {
+          bullets[bullets.length - 1] = `${bullets[bullets.length - 1]} ${cleaned}`.trim();
+        } else {
+          bullets.push(cleaned);
+        }
+      }
+    }
+
+    const formattedDesc = [
+      cleanHeaderTitle || null,
+      bullets.length > 0 ? bullets.map((b) => `- ${b}`).join("\n") : null,
+    ]
+      .filter(Boolean)
+      .join("\n")
+      .replace(/https?:\/\/\S+/gi, "")
+      .trim();
+
     projects.push({
       name: projectName.slice(0, 160),
-      description: (descParts || projectName).slice(0, 2000),
+      description: (formattedDesc || projectName).slice(0, 2000),
       technologies: matchSkillsInText(blockText).slice(0, 15),
       projectUrl,
       githubUrl,

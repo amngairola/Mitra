@@ -10,12 +10,14 @@ import type {
 import { apiClient } from "@/lib/api-client";
 
 export const gmailService = {
-  getStatus(): Promise<GmailConnectionStatusDTO> {
-    return apiClient.get<GmailConnectionStatusDTO>("/api/gmail/status");
+  getStatus(signal?: AbortSignal): Promise<GmailConnectionStatusDTO> {
+    return apiClient.get<GmailConnectionStatusDTO>("/api/gmail/status", { signal });
   },
 
-  async listLogs(): Promise<GmailMessageLogDTO[]> {
-    const res = await apiClient.get<{ logs: GmailMessageLogDTO[] }>("/api/gmail/logs");
+  async listLogs(signal?: AbortSignal): Promise<GmailMessageLogDTO[]> {
+    const res = await apiClient.get<{ logs: GmailMessageLogDTO[] }>("/api/gmail/logs", {
+      signal,
+    });
     return res.logs;
   },
 

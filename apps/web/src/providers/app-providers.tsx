@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Toaster } from "sonner";
 import { AuthProvider } from "@/providers/auth-provider";
+import { QUERY_CACHE_POLICY } from "@/lib/query-config";
 
 interface AppProvidersProps {
   children: ReactNode;
@@ -15,7 +16,8 @@ export function AppProviders({ children }: AppProvidersProps) {
       new QueryClient({
         defaultOptions: {
           queries: {
-            staleTime: 60_000,
+            staleTime: QUERY_CACHE_POLICY.default.staleTime,
+            gcTime: QUERY_CACHE_POLICY.default.gcTime,
             refetchOnWindowFocus: false,
             retry: 1,
           },

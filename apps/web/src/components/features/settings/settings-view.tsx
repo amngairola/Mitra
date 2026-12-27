@@ -91,7 +91,16 @@ export function SettingsView() {
     setIsConnectingGmail(true);
     try {
       const { authorizationUrl } = await gmailService.getConnectUrl();
-      window.location.href = authorizationUrl;
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(authorizationUrl);
+      } catch {
+        throw new Error("Received an invalid authorization URL from the server.");
+      }
+      if (parsedUrl.protocol !== "https:" || parsedUrl.hostname !== "accounts.google.com") {
+        throw new Error("Received an untrusted authorization URL from the server.");
+      }
+      window.location.href = parsedUrl.toString();
     } catch (error) {
       setIsConnectingGmail(false);
       const message =
@@ -238,9 +247,18 @@ export function SettingsView() {
                   <span className="text-zinc-200">{formatShortDate(gmail.connectedAt)}</span>
                 </p>
               )}
-              {!gmail?.configured && (
+              {gmail && gmail.missingEnvVars.length > 0 && (
                 <p className="text-amber-300">
-                  Server Gmail OAuth is missing: {gmail?.missingEnvVars.join(", ")}.
+                  Server Gmail OAuth is missing: {gmail.missingEnvVars.join(", ")}.
+                </p>
+              )}
+              {gmail?.configErrors && gmail.configErrors.length > 0 && (
+                <p className="text-red-300">{gmail.configErrors[0]}</p>
+              )}
+              {gmail?.redirectUri && (
+                <p className="text-muted-foreground break-all">
+                  Callback URI:{" "}
+                  <code className="text-zinc-300 font-mono text-[11px]">{gmail.redirectUri}</code>
                 </p>
               )}
               <p className="text-muted-foreground">

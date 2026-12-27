@@ -41,6 +41,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useDeleteJob, useJob, useUpdateJob, useUpdateJobStatus } from "@/hooks/use-jobs";
 import { ApiClientError } from "@/lib/api-client";
 import { formatShortDate } from "@/lib/format";
+import { getSafeExternalUrl } from "@/lib/utils";
 
 const editJobSchema = z.object({
   company: z.string().trim().min(1, "Company is required").max(160),
@@ -148,9 +149,9 @@ export function JobDetailView({ jobId }: { jobId: string }) {
         </Button>
 
         <div className="flex items-center gap-2">
-          {job.jobUrl && (
+          {getSafeExternalUrl(job.jobUrl) && (
             <Button variant="outline" size="sm" asChild>
-              <a href={job.jobUrl} target="_blank" rel="noreferrer">
+              <a href={getSafeExternalUrl(job.jobUrl)!} target="_blank" rel="noopener noreferrer">
                 <ExternalLink className="h-3.5 w-3.5" />
                 Open Posting
               </a>

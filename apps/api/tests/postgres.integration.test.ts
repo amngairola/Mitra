@@ -601,5 +601,155 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
       // Cleanup
       await prisma.user.delete({ where: { id: reg.body.user.id as string } });
     });
+
+    it("repairs misclassified projects and corrupted internship rows idempotently in real PostgreSQL with user isolation", async () => {
+      const app = makeApp();
+      const userAEmail = `pg-repair-a-${runTag}@example.com`;
+      const userBEmail = `pg-repair-b-${runTag}@example.com`;
+
+      const regA = await request(app).post("/api/auth/register").send({
+        name: "Repair User A",
+        email: userAEmail,
+        password: "StrongPassword123",
+      });
+      const regB = await request(app).post("/api/auth/register").send({
+        name: "Repair User B",
+        email: userBEmail,
+        password: "StrongPassword123",
+      });
+      expect(regA.status).toBe(201);
+      expect(regB.status).toBe(201);
+      const userAId = regA.body.user.id as string;
+      const userBId = regB.body.user.id as string;
+      const authA = { Authorization: `Bearer ${regA.body.accessToken as string}` };
+      const authB = { Authorization: `Bearer ${regB.body.accessToken as string}` };
+
+      // Store resume extractedText matching legacy broken parse scenario
+      await prisma.resume.create({
+        data: {
+          userId: userAId,
+          fileUrl: "/uploads/resumes/nonexistent-test.pdf",
+          extractedText: `
+Aman Test
+PROFESSIONAL EXPERIENCE
+Software Engineering InternJune 2023 – August 2023
+VerveGen Tech Pvt LtdDehradun, India
+–Developed 15+ reusable React.js components using shared hooks
+–Optimized frontend load performance with lazy loading and code splitting
+TECHNICAL PROJECTS
+Collabb - Real-Time Collaborative Code Editor | React.js, Node.js, Socket.io, Redis, GenAIGitHub | Live
+https://github.com/amngairola/code-editor
+https://collabb.vercel.app/
+–Engineered delta-based real-time code synchronization
+AutoDesk - Support Ticket Management System | Node.js, Express.js, MongoDB, ReactGitHub | Live
+https://github.com/amngairola/autoDesk
+https://audodesk.vercel.app/
+–Implemented a MongoDB transactional outbox
+Tracker.io - Gamified DSA Progress Tracker | MERN Stack, OAuth 2.0, JWTGitHub | Live
+https://github.com/amngairola/Trackr.io
+https://trackr-io.vercel.app/
+–Engineered hybrid JWT authentication with Access/Refresh token rotation
+          `.trim(),
+        },
+      });
+
+      // Seed legacy misclassified/corrupted Experience records for User A
+      await prisma.experience.createMany({
+        data: [
+          {
+            userId: userAId,
+            designation: "Software Engineering InternJune 2023",
+            company: "August 2023",
+            description: "Software Engineering InternJune 2023 – August 2023",
+            startDate: new Date("2023-06-01T00:00:00.000Z"),
+            endDate: new Date("2023-08-01T00:00:00.000Z"),
+          },
+          {
+            userId: userAId,
+            designation: "Collabb",
+            company: "Real-Time Collaborative Code Editor",
+            description:
+              "Collabb - Real-Time Collaborative Code Editor | React.js, Node.js, Socket.io, Redis, GenAIGitHub | Live",
+          },
+          {
+            userId: userAId,
+            designation: "AutoDesk",
+            company: "Support Ticket Management System",
+            description:
+              "AutoDesk - Support Ticket Management System | Node.js, Express.js, MongoDB, ReactGitHub | Live",
+          },
+          {
+            userId: userAId,
+            designation: "Tracker.io",
+            company: "Gamified DSA Progress Tracker",
+            description:
+              "Tracker.io - Gamified DSA Progress Tracker | MERN Stack, OAuth 2.0, JWTGitHub | Live",
+          },
+          {
+            userId: userAId,
+            designation: "Frontend Developer",
+            company: "Unrelated Manual Corp",
+            description: "Manual employment record that must never be altered.",
+          },
+        ],
+      });
+
+      // Seed an unrelated Experience for User B to verify strict isolation
+      await prisma.experience.create({
+        data: {
+          userId: userBId,
+          designation: "Collabb",
+          company: "Other Co",
+          description: "Collabb - Real-Time Collaborative Code Editor",
+        },
+      });
+
+      // Run repair #1 for User A
+      const repair1 = await request(app).post("/api/profile/repair-classification").set(authA);
+      expect(repair1.status).toBe(200);
+      expect(repair1.body.report.before).toEqual({ experiences: 5, projects: 0 });
+      expect(repair1.body.report.after).toEqual({ experiences: 2, projects: 3 });
+      expect(repair1.body.report.movedToProjects).toBe(3);
+      expect(repair1.body.report.repairedExperiences).toBe(1);
+
+      const profileA = await request(app).get("/api/profile").set(authA);
+      expect(profileA.body.experience).toHaveLength(2);
+      const verveGen = profileA.body.experience.find(
+        (e: { company: string }) => e.company === "VerveGen Tech Pvt Ltd",
+      );
+      expect(verveGen).toBeTruthy();
+      expect(verveGen.designation).toBe("Software Engineering Intern");
+      expect(verveGen.description).toContain("Developed 15+ reusable React.js components");
+
+      expect(profileA.body.projects.map((p: { name: string }) => p.name)).toEqual([
+        "AutoDesk",
+        "Collabb",
+        "Tracker.io",
+      ]);
+      const collabb = profileA.body.projects.find((p: { name: string }) => p.name === "Collabb");
+      expect(collabb.githubUrl).toBe("https://github.com/amngairola/code-editor");
+      expect(collabb.projectUrl).toBe("https://collabb.vercel.app/");
+      const autodesk = profileA.body.projects.find((p: { name: string }) => p.name === "AutoDesk");
+      expect(autodesk.githubUrl).toBe("https://github.com/amngairola/autoDesk");
+      expect(autodesk.projectUrl).toBe("https://audodesk.vercel.app/");
+      const tracker = profileA.body.projects.find((p: { name: string }) => p.name === "Tracker.io");
+      expect(tracker.githubUrl).toBe("https://github.com/amngairola/Trackr.io");
+      expect(tracker.projectUrl).toBe("https://trackr-io.vercel.app/");
+      expect(tracker.technologies).toContain("MERN Stack");
+
+      // User B must remain completely untouched
+      const profileB = await request(app).get("/api/profile").set(authB);
+      expect(profileB.body.experience).toHaveLength(1);
+      expect(profileB.body.projects).toHaveLength(0);
+
+      // Run repair #2 — strictly idempotent, zero duplicates
+      const repair2 = await request(app).post("/api/profile/repair-classification").set(authA);
+      expect(repair2.status).toBe(200);
+      expect(repair2.body.report.movedToProjects).toBe(0);
+      expect(repair2.body.report.repairedExperiences).toBe(0);
+      expect(repair2.body.report.after).toEqual({ experiences: 2, projects: 3 });
+
+      await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
+    });
   },
 );

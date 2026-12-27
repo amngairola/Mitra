@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatRelativeDate } from "@/lib/format";
+import { getSafeExternalUrl } from "@/lib/utils";
 
 interface JobCardProps {
   job: JobDTO;
@@ -92,9 +93,14 @@ export function JobCard({ job, onStatusChange, onDeleteRequest }: JobCardProps) 
           Added {formatRelativeDate(job.createdAt)}
         </span>
         <div className="flex items-center gap-1.5">
-          {job.jobUrl && (
+          {getSafeExternalUrl(job.jobUrl) && (
             <Button variant="ghost" size="icon" className="h-7 w-7" asChild>
-              <a href={job.jobUrl} target="_blank" rel="noreferrer" aria-label="Open job posting">
+              <a
+                href={getSafeExternalUrl(job.jobUrl)!}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open job posting"
+              >
                 <ExternalLink className="h-3.5 w-3.5" />
               </a>
             </Button>

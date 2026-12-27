@@ -28,12 +28,16 @@ function buildQueryString(params: JobsQueryParams): string {
 }
 
 export const jobsService = {
-  list(params: JobsQueryParams = {}): Promise<PaginatedJobsResponse> {
-    return apiClient.get<PaginatedJobsResponse>(`/api/jobs${buildQueryString(params)}`);
+  list(params: JobsQueryParams = {}, signal?: AbortSignal): Promise<PaginatedJobsResponse> {
+    return apiClient.get<PaginatedJobsResponse>(`/api/jobs${buildQueryString(params)}`, {
+      signal,
+    });
   },
 
-  async getById(id: string): Promise<JobDTO> {
-    const res = await apiClient.get<{ job: JobDTO }>(`/api/jobs/${encodeURIComponent(id)}`);
+  async getById(id: string, signal?: AbortSignal): Promise<JobDTO> {
+    const res = await apiClient.get<{ job: JobDTO }>(`/api/jobs/${encodeURIComponent(id)}`, {
+      signal,
+    });
     return res.job;
   },
 

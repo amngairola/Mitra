@@ -1,4 +1,5 @@
 import type { RequestHandler } from "express";
+import { AppError } from "../../utils/appError.js";
 import { getAuthenticatedUserId } from "../../utils/requestContext.js";
 import type { GmailService } from "./gmail.service.js";
 
@@ -41,8 +42,14 @@ export function createGmailController(gmailService: GmailService) {
       await gmailService.handleCallback({ code, state });
       res.redirect(302, `${baseSettings}?gmail=connected`);
     } catch (error) {
+      if (!(error instanceof AppError)) {
+        console.error(
+          "[gmail.oauth] callback error:",
+          error instanceof Error ? error.message : "Unknown error",
+        );
+      }
       const message =
-        error instanceof Error ? error.message : "Could not complete Gmail connection.";
+        error instanceof AppError ? error.message : "Could not complete Gmail connection.";
       const qs = new URLSearchParams({ gmail: "error", reason: message });
       res.redirect(302, `${baseSettings}?${qs.toString()}`);
     }

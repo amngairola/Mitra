@@ -65,6 +65,7 @@ import {
 import { ApiClientError } from "@/lib/api-client";
 import { formatShortDate } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
+import { getSafeExternalUrl } from "@/lib/utils";
 import { profileService } from "@/services/profile.service";
 
 function toIsoOrNull(dateValue: string): string | null {
@@ -1595,26 +1596,31 @@ export function ProfileView() {
                           {project.technologies.join(", ")}
                         </p>
                       )}
-                      {(project.githubUrl || project.projectUrl) && (
-                        <div className="flex flex-wrap gap-2 pt-1">
-                          {project.githubUrl && (
-                            <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
-                              <a href={project.githubUrl} target="_blank" rel="noopener noreferrer">
-                                <Github className="h-3.5 w-3.5" />
-                                GitHub
-                              </a>
-                            </Button>
-                          )}
-                          {project.projectUrl && (
-                            <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
-                              <a href={project.projectUrl} target="_blank" rel="noopener noreferrer">
-                                <ExternalLink className="h-3.5 w-3.5" />
-                                Live Demo
-                              </a>
-                            </Button>
-                          )}
-                        </div>
-                      )}
+                      {(() => {
+                        const safeGithubUrl = getSafeExternalUrl(project.githubUrl);
+                        const safeProjectUrl = getSafeExternalUrl(project.projectUrl);
+                        if (!safeGithubUrl && !safeProjectUrl) return null;
+                        return (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {safeGithubUrl && (
+                              <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
+                                <a href={safeGithubUrl} target="_blank" rel="noopener noreferrer">
+                                  <Github className="h-3.5 w-3.5" />
+                                  GitHub
+                                </a>
+                              </Button>
+                            )}
+                            {safeProjectUrl && (
+                              <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
+                                <a href={safeProjectUrl} target="_blank" rel="noopener noreferrer">
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  Live Demo
+                                </a>
+                              </Button>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       <Button
@@ -1756,14 +1762,18 @@ export function ProfileView() {
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-medium text-foreground">{item.title}</p>
-                    <a
-                      href={item.mediaUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="truncate text-[11px] text-primary hover:underline block"
-                    >
-                      {item.mediaUrl}
-                    </a>
+                    {getSafeExternalUrl(item.mediaUrl) ? (
+                      <a
+                        href={getSafeExternalUrl(item.mediaUrl)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="truncate text-[11px] text-primary hover:underline block"
+                      >
+                        {item.mediaUrl}
+                      </a>
+                    ) : (
+                      <p className="truncate text-[11px] text-muted-foreground">{item.mediaUrl}</p>
+                    )}
                   </div>
                   <Button
                     type="button"

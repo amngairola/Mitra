@@ -3,6 +3,9 @@ import { z } from "zod";
 export interface GmailConnectionStatusDTO {
   configured: boolean;
   missingEnvVars: string[];
+  redirectUri?: string | null;
+  redirectUriValid?: boolean;
+  configErrors?: string[];
   connected: boolean;
   gmailEmail: string | null;
   scope: string | null;

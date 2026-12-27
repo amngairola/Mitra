@@ -1,7 +1,6 @@
 import type { JobStatus as ApiJobStatus } from "@applyflow/shared";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import type { JobStatus as LegacyJobStatus } from "@/types";
 
 export const JOB_STATUS_LABELS: Record<ApiJobStatus, string> = {
   SAVED: "Saved",
@@ -58,11 +57,10 @@ export function JobStatusBadge({
   status,
   className,
 }: {
-  status: ApiJobStatus | LegacyJobStatus;
+  status: ApiJobStatus;
   className?: string;
 }) {
-  const normalized = status.toUpperCase() as ApiJobStatus;
-  const config = API_JOB_STATUS_CONFIG[normalized] ?? API_JOB_STATUS_CONFIG.SAVED;
+  const config = API_JOB_STATUS_CONFIG[status] ?? API_JOB_STATUS_CONFIG.SAVED;
   return (
     <Badge className={cn(config.className, className)}>
       <span className={cn("h-1.5 w-1.5 rounded-full", config.dotClassName)} />

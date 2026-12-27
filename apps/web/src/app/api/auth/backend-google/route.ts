@@ -145,24 +145,29 @@ export async function POST(req: NextRequest) {
 
   const response = NextResponse.json(body, { status: backendResponse.status });
 
-  // Forward Express's exact Set-Cookie header(s) (e.g. HttpOnly applyflow_refresh_token)
-  // straight to the browser when authentication succeeds.
+  // CRITICAL: Clear temporary NextAuth bridge cookies FIRST.
+  // NextResponse.cookies.set() rebuilds the Set-Cookie header map and silently
+  // wipes any headers added earlier via response.headers.append("Set-Cookie", ...).
+  clearAuthJsCookies(response);
+
+  let refreshCookieForwarded = false;
   if (backendResponse.ok) {
     const setCookies =
       typeof backendResponse.headers.getSetCookie === "function"
         ? backendResponse.headers.getSetCookie()
         : [];
     for (const cookieHeader of setCookies) {
-      response.headers.append("Set-Cookie", rewriteBackendSetCookie(cookieHeader));
+      const rewritten = rewriteBackendSetCookie(cookieHeader);
+      if (/^applyflow_refresh_token=/i.test(rewritten)) {
+        refreshCookieForwarded = true;
+      }
+      response.headers.append("Set-Cookie", rewritten);
     }
   }
 
-  // Always destroy the temporary NextAuth bridge cookies after single-use exchange.
-  clearAuthJsCookies(response);
-
   const totalMs = Math.round(performance.now() - totalStart);
   console.info(
-    `[auth.google.bridge] timing status=${backendResponse.status} tokenReadMs=${tokenReadMs} backendMs=${backendMs} totalMs=${totalMs}`,
+    `[auth.google.bridge] timing status=${backendResponse.status} refreshCookieForwarded=${refreshCookieForwarded} tokenReadMs=${tokenReadMs} backendMs=${backendMs} totalMs=${totalMs}`,
   );
 
   return response;
