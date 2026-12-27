@@ -624,7 +624,7 @@ export function createInMemoryStores() {
         const target = publicProfiles.find(
           (p) => p.id === publicProfileRedirects[redirectIdx]!.publicProfileId,
         );
-        if (target && target.userId !== userId && target.isPublished) {
+        if (target && target.userId !== userId) {
           throw new AppError(
             409,
             "CONFLICT",

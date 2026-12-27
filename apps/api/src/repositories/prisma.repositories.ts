@@ -61,7 +61,16 @@ export const prismaAuthRepository: AuthRepository = {
         },
       });
     } catch (error) {
-      handleUniqueViolation(error, "An account with this email already exists");
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        const target = Array.isArray(error.meta?.target)
+          ? error.meta.target.join(",")
+          : String(error.meta?.target ?? "");
+        const message = target.includes("googleId")
+          ? "This Google account is already linked to another user"
+          : "An account with this email already exists";
+        throw new AppError(409, "CONFLICT", message);
+      }
+      throw error;
     }
   },
 
@@ -202,17 +211,24 @@ export const prismaProfileRepository: ProfileRepository = {
       profileCreate.availability = preferences.availability;
     }
 
-    const [user, profile] = await prisma.$transaction([
-      name
-        ? prisma.user.update({ where: { id: userId }, data: { name } })
-        : prisma.user.findUniqueOrThrow({ where: { id: userId } }),
-      prisma.userProfile.upsert({
-        where: { userId },
-        create: profileCreate,
-        update: profilePatch,
-      }),
-    ]);
-    return { user, profile };
+    try {
+      const [user, profile] = await prisma.$transaction([
+        name
+          ? prisma.user.update({ where: { id: userId }, data: { name } })
+          : prisma.user.findUniqueOrThrow({ where: { id: userId } }),
+        prisma.userProfile.upsert({
+          where: { userId },
+          create: profileCreate,
+          update: profilePatch,
+        }),
+      ]);
+      return { user, profile };
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+        throw new AppError(404, "USER_NOT_FOUND", "User account was not found");
+      }
+      throw error;
+    }
   },
 
   listSkills(userId) {
@@ -567,18 +583,22 @@ export const prismaGmailRepository: GmailRepository = {
     });
   },
 
-  createLog(data) {
-    return prisma.gmailMessageLog.create({
-      data: {
-        userId: data.userId,
-        action: data.action,
-        idempotencyKey: data.idempotencyKey ?? null,
-        gmailDraftId: data.gmailDraftId ?? null,
-        gmailMessageId: data.gmailMessageId ?? null,
-        recipientEmail: data.recipientEmail,
-        subject: data.subject,
-      },
-    });
+  async createLog(data) {
+    try {
+      return await prisma.gmailMessageLog.create({
+        data: {
+          userId: data.userId,
+          action: data.action,
+          idempotencyKey: data.idempotencyKey ?? null,
+          gmailDraftId: data.gmailDraftId ?? null,
+          gmailMessageId: data.gmailMessageId ?? null,
+          recipientEmail: data.recipientEmail,
+          subject: data.subject,
+        },
+      });
+    } catch (error) {
+      handleUniqueViolation(error, "Message already logged for this idempotency key");
+    }
   },
 };
 
@@ -606,13 +626,10 @@ export const prismaPublicProfileRepository: PublicProfileRepository = {
       return await prisma.$transaction(async (tx) => {
         const conflictingRedirect = await tx.publicProfileSlugRedirect.findUnique({
           where: { oldSlug: data.slug },
-          include: { publicProfile: { select: { userId: true, isPublished: true } } },
+          include: { publicProfile: { select: { userId: true } } },
         });
         if (conflictingRedirect) {
-          if (
-            conflictingRedirect.publicProfile.userId !== userId &&
-            conflictingRedirect.publicProfile.isPublished
-          ) {
+          if (conflictingRedirect.publicProfile.userId !== userId) {
             throw new AppError(
               409,
               "CONFLICT",

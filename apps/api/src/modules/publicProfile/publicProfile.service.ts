@@ -296,7 +296,7 @@ export class PublicProfileService {
     }
 
     const redirect = await this.publicProfileRepository.findRedirectByOldSlug(slug);
-    if (redirect && redirect.target.userId !== currentUserId && redirect.target.isPublished) {
+    if (redirect && redirect.target.userId !== currentUserId) {
       return {
         slug,
         available: false,

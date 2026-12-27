@@ -11,16 +11,25 @@ export interface ResumeStorage {
 
 const RESUME_URL_PREFIX = "/uploads/resumes/";
 
+function resolveUploadBaseDir(): string {
+  return path.resolve(process.cwd(), env.UPLOAD_DIR);
+}
+
+function isPathInside(baseDir: string, targetPath: string): boolean {
+  const rel = path.relative(baseDir, targetPath);
+  return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
 export const localDiskResumeStorage: ResumeStorage = {
   async savePdf(userId: string, buffer: Buffer): Promise<string> {
-    const baseDir = path.resolve(process.cwd(), env.UPLOAD_DIR);
+    const baseDir = resolveUploadBaseDir();
     await fs.mkdir(baseDir, { recursive: true });
     const safeUserSegment = userId.replace(/[^a-zA-Z0-9_-]/g, "");
     const fileName = `${safeUserSegment}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}.pdf`;
     const destination = path.resolve(baseDir, fileName);
 
-    // Path traversal defense
-    if (!destination.startsWith(baseDir + path.sep)) {
+    // Path traversal defense (works on root drives like C:\ as well)
+    if (!isPathInside(baseDir, destination)) {
       throw new Error("Invalid upload destination path");
     }
 
@@ -31,10 +40,10 @@ export const localDiskResumeStorage: ResumeStorage = {
   async readFile(fileUrl: string): Promise<Buffer | null> {
     if (!fileUrl.startsWith(RESUME_URL_PREFIX)) return null;
     const fileName = path.basename(fileUrl);
-    const baseDir = path.resolve(process.cwd(), env.UPLOAD_DIR);
+    const baseDir = resolveUploadBaseDir();
     const targetPath = path.resolve(baseDir, fileName);
 
-    if (!targetPath.startsWith(baseDir + path.sep)) return null;
+    if (!isPathInside(baseDir, targetPath)) return null;
 
     try {
       return await fs.readFile(targetPath);
@@ -52,10 +61,10 @@ export const localDiskResumeStorage: ResumeStorage = {
         return;
       }
     }
-    const baseDir = path.resolve(process.cwd(), env.UPLOAD_DIR);
+    const baseDir = resolveUploadBaseDir();
     const targetPath = path.resolve(baseDir, fileName);
 
-    if (!targetPath.startsWith(baseDir + path.sep)) return;
+    if (!isPathInside(baseDir, targetPath)) return;
 
     await fs.rm(targetPath, { force: true });
   },

@@ -14,7 +14,10 @@ const optionalUrlSchema = z
 const optionalDateStringSchema = z
   .string()
   .trim()
-  .refine((value) => !Number.isNaN(Date.parse(value)), "Enter a valid ISO date string")
+  .refine(
+    (value) => /^\d{4}-\d{2}-\d{2}/.test(value) && !Number.isNaN(Date.parse(value)),
+    "Enter a valid ISO date string",
+  )
   .nullable()
   .optional();
 

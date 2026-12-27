@@ -158,22 +158,34 @@ const OutreachState = Annotation.Root({
   }),
 });
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function skillMatchesRequirements(skillName: string, reqLower: string[]): boolean {
+  const skill = skillName.trim().toLowerCase();
+  if (!skill) return false;
+  return reqLower.some((req) => {
+    if (req === skill) return true;
+    if (skill.length >= 3 && req.includes(skill)) return true;
+    const firstToken = req.split(/[^a-z0-9.+#-]+/).find((t) => t.length >= 2);
+    if (!firstToken) return false;
+    return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(firstToken)}(?:$|[^a-z0-9])`, "i").test(
+      skill,
+    );
+  });
+}
+
 export class OutreachService {
+  private readonly compiledGraph;
+
   constructor(
     private readonly profileRepo: ProfileRepository,
     private readonly referralsRepo: ReferralsRepository,
     private readonly jobsRepo: JobsRepository,
     private readonly llmRunner: OutreachLlmRunner = createDefaultGeminiOutreachRunner(),
-  ) {}
-
-  async generateOutreach(
-    userId: string,
-    input: GenerateOutreachRequest,
-  ): Promise<GenerateOutreachResponse> {
-    const purpose = resolvePurpose(input);
-    const mode = resolveMode(input, purpose);
-
-    const graph = new StateGraph(OutreachState)
+  ) {
+    this.compiledGraph = new StateGraph(OutreachState)
       .addNode("retrieveCareer", async (state) => {
         const loaded = await retrieveUserOutreachEntities(
           state.userId,
@@ -219,8 +231,8 @@ export class OutreachService {
         const reqLower = state.requirements.map((r) => r.toLowerCase());
         const rankedSkills = [...state.career.skills]
           .sort((a, b) => {
-            const aMatch = reqLower.some((r) => r.includes(a.name.toLowerCase()) || a.name.toLowerCase().includes(r.split(" ")[0] ?? "")) ? 1 : 0;
-            const bMatch = reqLower.some((r) => r.includes(b.name.toLowerCase()) || b.name.toLowerCase().includes(r.split(" ")[0] ?? "")) ? 1 : 0;
+            const aMatch = skillMatchesRequirements(a.name, reqLower) ? 1 : 0;
+            const bMatch = skillMatchesRequirements(b.name, reqLower) ? 1 : 0;
             return bMatch - aMatch;
           })
           .slice(0, 10)
@@ -298,8 +310,16 @@ export class OutreachService {
       .addEdge("generateDrafts", "validateDrafts")
       .addEdge("validateDrafts", END)
       .compile();
+  }
 
-    const finalState = await graph.invoke({
+  async generateOutreach(
+    userId: string,
+    input: GenerateOutreachRequest,
+  ): Promise<GenerateOutreachResponse> {
+    const purpose = resolvePurpose(input);
+    const mode = resolveMode(input, purpose);
+
+    const finalState = await this.compiledGraph.invoke({
       userId,
       request: input,
       purpose,

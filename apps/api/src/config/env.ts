@@ -22,8 +22,14 @@ const envSchema = z.object({
   JWT_REFRESH_SECRET: isProd
     ? z.string().min(32, "JWT_REFRESH_SECRET must be at least 32 characters in production")
     : z.string().min(16).default(crypto.randomBytes(32).toString("hex")),
-  JWT_ACCESS_EXPIRES_IN: z.string().min(1).default("15m"),
-  JWT_REFRESH_EXPIRES_IN: z.string().min(1).default("7d"),
+  JWT_ACCESS_EXPIRES_IN: z
+    .string()
+    .regex(/^\d+[smhd]$/i, "JWT_ACCESS_EXPIRES_IN must match <number><s|m|h|d>")
+    .default("15m"),
+  JWT_REFRESH_EXPIRES_IN: z
+    .string()
+    .regex(/^\d+[smhd]$/i, "JWT_REFRESH_EXPIRES_IN must match <number><s|m|h|d>")
+    .default("7d"),
   REFRESH_COOKIE_NAME: z.string().min(1).default("applyflow_refresh_token"),
   COOKIE_SAME_SITE: z.enum(["strict", "lax", "none"]).default("lax"),
   COOKIE_SECURE: z

@@ -174,8 +174,12 @@ export function EmailComposerView() {
     }
   };
 
+  const lastSyncedJobIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!selectedJob) return;
+    if (lastSyncedJobIdRef.current === selectedJob.id) return;
+    lastSyncedJobIdRef.current = selectedJob.id;
     setCompanyOverride(selectedJob.company);
     setRoleOverride(selectedJob.role);
   }, [selectedJob]);

@@ -213,13 +213,9 @@ export class AuthService {
     };
   }
 
-  async logout(rawRefreshToken: string | undefined, userId?: string): Promise<void> {
+  async logout(rawRefreshToken: string | undefined): Promise<void> {
     if (rawRefreshToken) {
       await this.repo.revokeRefreshToken(hashToken(rawRefreshToken));
-      return;
-    }
-    if (userId) {
-      await this.repo.revokeAllUserRefreshTokens(userId);
     }
   }
 

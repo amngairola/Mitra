@@ -136,8 +136,15 @@ export function OutreachWorkspace() {
         selectedContact && j.company.toLowerCase() === selectedContact.company.toLowerCase(),
     );
 
+  const lastDraftResetKeyRef = useRef<string | null>(null);
+  const draftResetKey = selectedContact
+    ? `${selectedContact.id}|${relatedJob?.id ?? ""}|${tone}|${candidateName}`
+    : null;
+
   useEffect(() => {
-    if (!selectedContact) return;
+    if (!selectedContact || !draftResetKey) return;
+    if (lastDraftResetKeyRef.current === draftResetKey) return;
+    lastDraftResetKeyRef.current = draftResetKey;
     setLinkedinAlternatives([]);
     setEmailAlternatives([]);
     setSelectedAltId(null);
@@ -158,7 +165,7 @@ export function OutreachWorkspace() {
     });
     setEmailSubject(draft.subject);
     setEmailBody(draft.body);
-  }, [selectedContact, relatedJob?.role, tone, candidateName]);
+  }, [draftResetKey, selectedContact, relatedJob?.role, tone, candidateName]);
 
   const loadStarterLinkedIn = () => {
     if (!selectedContact) return;

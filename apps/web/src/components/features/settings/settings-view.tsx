@@ -34,10 +34,12 @@ export function SettingsView() {
   const searchParams = useSearchParams();
   const { user, logout } = useAuth();
   const gmailStatusQuery = useGmailStatus();
+  const { refetch: refetchGmailStatus } = gmailStatusQuery;
   const disconnectGmail = useDisconnectGmail();
 
   const [isConnectingGmail, setIsConnectingGmail] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [savedReturnTo, setSavedReturnTo] = useState<string | null>(null);
   const [gmailBanner, setGmailBanner] = useState<{
     variant: "info" | "destructive";
     title: string;
@@ -46,13 +48,22 @@ export function SettingsView() {
 
   useEffect(() => {
     const gmailState = searchParams.get("gmail");
+    const rawReturnTo = searchParams.get("returnTo");
+    const safeParamReturn =
+      rawReturnTo && rawReturnTo.startsWith("/") && !rawReturnTo.startsWith("//")
+        ? rawReturnTo
+        : null;
+    if (safeParamReturn) {
+      setSavedReturnTo(safeParamReturn);
+    }
+
     if (gmailState === "connected") {
       setGmailBanner({
         variant: "info",
         title: "Gmail connected",
         message: "Your Gmail account is connected.",
       });
-      void gmailStatusQuery.refetch();
+      void refetchGmailStatus();
       router.replace("/settings");
     } else if (gmailState === "error") {
       setGmailBanner({
@@ -64,7 +75,7 @@ export function SettingsView() {
       });
       router.replace("/settings");
     }
-  }, [searchParams, router]);
+  }, [searchParams, router, refetchGmailStatus]);
 
   if (gmailStatusQuery.isLoading) return <ListSkeleton rows={3} />;
   if (gmailStatusQuery.isError) {
@@ -86,7 +97,11 @@ export function SettingsView() {
   const isGoogleUser = user?.authProvider === "GOOGLE";
   const returnTo = searchParams.get("returnTo");
   const safeReturnTo =
-    returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : null;
+    (returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : null) ??
+    savedReturnTo;
+  const returnLabel = safeReturnTo?.startsWith("/outreach")
+    ? "Return to Outreach Workspace"
+    : "Return to Email Composer";
 
   const handleConnectGmail = async () => {
     setGmailBanner(null);
@@ -166,7 +181,7 @@ export function SettingsView() {
             </div>
             {safeReturnTo && (
               <Button size="sm" variant="outline" onClick={() => router.push(safeReturnTo)}>
-                Return to Email Composer
+                {returnLabel}
               </Button>
             )}
           </div>

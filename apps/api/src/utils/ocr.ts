@@ -75,7 +75,8 @@ export async function extractTextFromScreenshot(
   );
 
   // Defense-in-depth path containment check
-  if (!path.resolve(tempFilePath).startsWith(path.resolve(tempDir) + path.sep)) {
+  const rel = path.relative(path.resolve(tempDir), path.resolve(tempFilePath));
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
     throw new AppError(500, "TEMP_FILE_ERROR", "Invalid temporary file destination");
   }
 

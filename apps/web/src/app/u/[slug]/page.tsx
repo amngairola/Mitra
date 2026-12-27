@@ -38,10 +38,18 @@ const fetchPublicPortfolio = cache(async (slug: string): Promise<PublicLookupRes
     return { kind: "not_found" };
   }
 
-  const data = (await response.json()) as {
+  let data: {
     portfolio?: PublicPortfolioDTO;
     redirectTo?: string;
   };
+  try {
+    data = (await response.json()) as {
+      portfolio?: PublicPortfolioDTO;
+      redirectTo?: string;
+    };
+  } catch {
+    return { kind: "not_found" };
+  }
 
   if (data.redirectTo) {
     return { kind: "redirect", redirectTo: data.redirectTo };

@@ -16,19 +16,23 @@ export default function GoogleAuthCompletePage() {
   useEffect(() => {
     if (exchangedRef.current) return;
     exchangedRef.current = true;
+    let cancelled = false;
 
     (async () => {
       try {
         const auth = await authService.exchangeGoogleSession();
+        if (cancelled) return;
         setSession(auth);
         router.replace("/dashboard");
       } catch (error) {
+        if (cancelled) return;
         clearSession();
         try {
           await nextAuthSignOut({ redirect: false });
         } catch {
           // Ignore cleanup errors.
         }
+        if (cancelled) return;
 
         if (error instanceof ApiClientError) {
           const params = new URLSearchParams({
@@ -44,6 +48,10 @@ export default function GoogleAuthCompletePage() {
         );
       }
     })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [router, setSession, clearSession]);
 
   return (

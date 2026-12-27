@@ -337,6 +337,7 @@ export class ProfileService {
     const parsed = parseResumeText(extractedText, lineLinks);
     const fileUrl = await this.storage.savePdf(userId, fileBuffer);
 
+    let savedResumeId: string | null = null;
     try {
       const existingFull = await this.repo.getFullProfile(userId);
       const previousResumes = this.repo.listResumes
@@ -349,6 +350,7 @@ export class ProfileService {
         fileUrl,
         extractedText,
       });
+      savedResumeId = resume.id;
 
       // Do not overwrite a manually edited summary; only populate when empty.
       const existingSummary = existingFull?.profile?.summary?.trim() ?? "";
@@ -364,7 +366,13 @@ export class ProfileService {
       for (const skillName of parsed.skills) {
         const key = normKey(skillName);
         if (key && !existingSkills.has(key)) {
-          await this.repo.createSkill(userId, skillName);
+          try {
+            await this.repo.createSkill(userId, skillName);
+          } catch (skillError) {
+            if (!(skillError instanceof AppError && skillError.code === "CONFLICT")) {
+              throw skillError;
+            }
+          }
           existingSkills.add(key);
         }
       }
@@ -438,6 +446,13 @@ export class ProfileService {
         parsed,
       };
     } catch (error) {
+      if (savedResumeId && this.repo.deleteResume) {
+        try {
+          await this.repo.deleteResume(userId, savedResumeId);
+        } catch {
+          // Best-effort DB rollback; still clean up the orphaned PDF file below.
+        }
+      }
       try {
         await this.storage.deleteFile(fileUrl, userId);
       } catch (cleanupError) {

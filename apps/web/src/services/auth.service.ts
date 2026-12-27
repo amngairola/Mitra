@@ -43,8 +43,8 @@ export const authService = {
       }
       throw new ApiClientError(
         response.status,
-        errorBody?.error.code ?? "GOOGLE_EXCHANGE_FAILED",
-        errorBody?.error.message ?? "Unable to complete Google Sign-In with the backend.",
+        errorBody?.error?.code ?? "GOOGLE_EXCHANGE_FAILED",
+        errorBody?.error?.message ?? "Unable to complete Google Sign-In with the backend.",
       );
     }
 

@@ -54,14 +54,35 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   const performFetch = async (overrideToken?: string | null) => {
     const token = skipAuth ? null : (overrideToken ?? getAccessTokenFn());
+    const mergedHeaders: Record<string, string> = {};
+    if (typeof Headers !== "undefined" && headers instanceof Headers) {
+      headers.forEach((value, key) => {
+        mergedHeaders[key] = value;
+      });
+    } else if (Array.isArray(headers)) {
+      for (const [key, value] of headers) {
+        mergedHeaders[key] = value;
+      }
+    } else if (headers) {
+      Object.assign(mergedHeaders, headers);
+    }
+    if (
+      body !== undefined &&
+      !isFormData &&
+      !Object.keys(mergedHeaders).some((k) => k.toLowerCase() === "content-type")
+    ) {
+      mergedHeaders["Content-Type"] = "application/json";
+    }
+    if (token) {
+      for (const key of Object.keys(mergedHeaders)) {
+        if (key.toLowerCase() === "authorization") delete mergedHeaders[key];
+      }
+      mergedHeaders.Authorization = `Bearer ${token}`;
+    }
     return fetch(url, {
       ...rest,
       credentials,
-      headers: {
-        ...(body !== undefined && !isFormData ? { "Content-Type": "application/json" } : {}),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...headers,
-      },
+      headers: mergedHeaders,
       body:
         body === undefined
           ? undefined

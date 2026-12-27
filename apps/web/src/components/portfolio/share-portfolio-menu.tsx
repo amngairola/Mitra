@@ -1,6 +1,7 @@
 "use client";
 
 import { Check, Copy, ExternalLink, Share2 } from "lucide-react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -28,8 +29,15 @@ export function SharePortfolioMenu({
   className,
 }: SharePortfolioMenuProps) {
   const { copiedKey, copy } = useCopyToClipboard();
-  const resolvedUrl =
-    profileUrl || (typeof window !== "undefined" ? window.location.href : "");
+  const [fallbackUrl, setFallbackUrl] = useState("");
+
+  useEffect(() => {
+    if (!profileUrl && typeof window !== "undefined") {
+      setFallbackUrl(window.location.href);
+    }
+  }, [profileUrl]);
+
+  const resolvedUrl = profileUrl || fallbackUrl;
   const shareUrls = buildPortfolioShareUrls(resolvedUrl, displayName);
 
   return (

@@ -153,10 +153,12 @@ function sanitizeHttpUrl(rawUrl: string): string | null {
 }
 
 async function extractEmbeddedLineLinks(buffer: Buffer): Promise<PdfLineLink[]> {
+  let doc: { numPages: number; getPage: (n: number) => Promise<{ getAnnotations: () => Promise<Array<{ url?: string; unsafeUrl?: string; rect?: number[] }>>; getTextContent: () => Promise<{ items: Array<{ str?: string; transform?: number[] }> }> }>; destroy?: () => Promise<void> | void } | undefined;
   try {
     const pdfjs = require("pdf-parse/lib/pdf.js/v1.10.100/build/pdf.js") as PdfJsModule;
     pdfjs.disableWorker = true;
-    const doc = await pdfjs.getDocument(Uint8Array.from(buffer));
+    doc = (await pdfjs.getDocument(Uint8Array.from(buffer))) as typeof doc;
+    if (!doc) return [];
     const links: PdfLineLink[] = [];
 
     for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
@@ -194,6 +196,12 @@ async function extractEmbeddedLineLinks(buffer: Buffer): Promise<PdfLineLink[]> 
   } catch {
     // Graceful degradation: plain text parsing still succeeds if annotation metadata is unreadable
     return [];
+  } finally {
+    try {
+      await doc?.destroy?.();
+    } catch {
+      // ignore pdf.js cleanup errors
+    }
   }
 }
 
@@ -216,11 +224,6 @@ export async function extractPdfDocumentData(buffer: Buffer): Promise<ExtractedP
   } catch {
     throw new AppError(400, "PDF_PARSE_FAILED", "Could not extract text from the uploaded PDF");
   }
-}
-
-export async function extractTextFromPdfBuffer(buffer: Buffer): Promise<string> {
-  const { text } = await extractPdfDocumentData(buffer);
-  return text;
 }
 
 function splitSections(text: string): Record<string, string[]> {

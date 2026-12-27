@@ -352,7 +352,7 @@ export function PublicPortfolioCard({ profile }: { profile: CareerProfileRespons
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <Button asChild type="button" variant="outline" size="sm">
+                <Button asChild variant="outline" size="sm">
                   <Link href="/profile/preview">
                     <Eye className="h-3.5 w-3.5" />
                     Preview Profile
@@ -376,7 +376,7 @@ export function PublicPortfolioCard({ profile }: { profile: CareerProfileRespons
                 {isPublished && publicFullUrl && (
                   <>
                     <SharePortfolioMenu profileUrl={publicFullUrl} displayName={profile.user.name} />
-                    <Button asChild type="button" variant="ghost" size="sm">
+                    <Button asChild variant="ghost" size="sm">
                       <Link href={publicPath} target="_blank" rel="noopener noreferrer">
                         <ExternalLink className="h-3.5 w-3.5" />
                         Open

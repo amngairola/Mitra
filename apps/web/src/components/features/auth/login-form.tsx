@@ -148,7 +148,7 @@ export function LoginForm({ isGoogleConfigured = true }: LoginFormProps) {
     } catch (error) {
       if (error instanceof ApiClientError) {
         if (error.status === 400 && error.code === "VALIDATION_ERROR") {
-          const details = (error.details as ApiErrorResponse | undefined)?.error.details ?? [];
+          const details = (error.details as ApiErrorResponse | undefined)?.error?.details ?? [];
           let mappedFieldError = false;
           for (const item of details) {
             if (item.field === "email" || item.field === "password") {

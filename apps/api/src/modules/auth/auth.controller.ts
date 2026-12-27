@@ -104,7 +104,7 @@ export function createAuthController(authService: AuthService) {
 
   const logout: RequestHandler = async (req, res) => {
     const rawToken = readRefreshTokenFromRequest(req);
-    await authService.logout(rawToken, req.authUser?.id);
+    await authService.logout(rawToken);
     clearRefreshCookie(res);
     clearAvatarCookie(res);
     res.status(200).json({ message: "Logged out successfully" });

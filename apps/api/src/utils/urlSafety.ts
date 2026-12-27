@@ -38,6 +38,9 @@ function isPrivateIpv6(rawIp: string): boolean {
   const ip = rawIp.toLowerCase().split("%")[0] ?? rawIp.toLowerCase();
   if (ip === "::" || ip === "::1") return true;
   if (ip.startsWith("fc") || ip.startsWith("fd")) return true; // ULA fc00::/7
+  if (ip.startsWith("64:ff9b:")) return true; // NAT64 well-known prefix 64:ff9b::/96
+  if (ip.startsWith("100:")) return true; // Discard-Only 100::/64
+  if (ip.startsWith("2001:db8:")) return true; // Documentation 2001:db8::/32
   if (ip.startsWith("fe8") || ip.startsWith("fe9") || ip.startsWith("fea") || ip.startsWith("feb")) {
     return true; // Link-local fe80::/10
   }
@@ -190,6 +193,7 @@ export function createSafePublicUrlFetcher(
 
       try {
         if (response.status >= 300 && response.status < 400) {
+          await response.body?.cancel().catch(() => undefined);
           const location = response.headers.get("location");
           if (!location) {
             throw new AppError(
@@ -211,6 +215,7 @@ export function createSafePublicUrlFetcher(
         }
 
         if (response.status === 401 || response.status === 403 || response.status === 429) {
+          await response.body?.cancel().catch(() => undefined);
           throw new AppError(
             422,
             "URL_ACCESS_RESTRICTED",
@@ -219,6 +224,7 @@ export function createSafePublicUrlFetcher(
         }
 
         if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
           throw new AppError(
             422,
             "URL_EXTRACTION_FAILED",
@@ -226,13 +232,14 @@ export function createSafePublicUrlFetcher(
           );
         }
 
-        const contentType = response.headers.get("content-type") ?? "";
+        const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
         if (
           contentType &&
           !contentType.includes("text/html") &&
           !contentType.includes("application/xhtml+xml") &&
           !contentType.includes("text/plain")
         ) {
+          await response.body?.cancel().catch(() => undefined);
           throw new AppError(
             422,
             "URL_UNSUPPORTED_CONTENT",
@@ -242,6 +249,7 @@ export function createSafePublicUrlFetcher(
 
         const declaredLength = Number(response.headers.get("content-length") ?? "0");
         if (declaredLength > MAX_RESPONSE_BYTES) {
+          await response.body?.cancel().catch(() => undefined);
           throw new AppError(
             422,
             "URL_RESPONSE_TOO_LARGE",

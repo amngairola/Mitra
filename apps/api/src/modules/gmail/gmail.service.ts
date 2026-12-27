@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type {
   CreateGmailDraftRequest,
   GmailConnectionStatusDTO,
@@ -63,7 +64,26 @@ function encodeSubjectHeader(subject: string): string {
   return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
 }
 
-export function buildRawMimeMessage(input: {
+export function deriveGmailStateSecret(baseSecret: string): string {
+  return crypto
+    .createHmac("sha256", baseSecret)
+    .update("applyflow:gmail_oauth_state:v1")
+    .digest("hex");
+}
+
+function safeDecryptSecret(ciphertext: string, key: string): string {
+  try {
+    return decryptSecret(ciphertext, key);
+  } catch {
+    throw new AppError(
+      401,
+      "GMAIL_RECONNECT_REQUIRED",
+      "Your Gmail authorization could not be verified. Please reconnect Gmail in Settings.",
+    );
+  }
+}
+
+function buildRawMimeMessage(input: {
   from: string;
   to: string;
   subject: string;
@@ -76,7 +96,7 @@ export function buildRawMimeMessage(input: {
 
   let mime: string;
   if (input.htmlBody && input.htmlBody.trim()) {
-    const boundary = `applyflow_${Date.now().toString(36)}`;
+    const boundary = `applyflow_${crypto.randomBytes(12).toString("hex")}`;
     mime = [
       `From: ${from}`,
       `To: ${to}`,
@@ -266,6 +286,7 @@ export function createDefaultGmailOAuthAdapter(config: GmailOAuthConfig): GmailO
     async createDraft(accessToken: string, rawMimeBase64Url: string): Promise<{ draftId: string }> {
       const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/drafts", {
         method: "POST",
+        signal: AbortSignal.timeout(10_000),
         headers: {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
@@ -293,6 +314,7 @@ export function createDefaultGmailOAuthAdapter(config: GmailOAuthConfig): GmailO
     ): Promise<{ messageId: string; threadId: string | null }> {
       const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
         method: "POST",
+        signal: AbortSignal.timeout(10_000),
         headers: {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
@@ -391,7 +413,7 @@ export class GmailService {
     if (!isExpiredOrSoon) {
       return {
         connection,
-        accessToken: decryptSecret(connection.accessTokenEncrypted, this.config.encryptionKey),
+        accessToken: safeDecryptSecret(connection.accessTokenEncrypted, this.config.encryptionKey),
       };
     }
 
@@ -403,7 +425,7 @@ export class GmailService {
       );
     }
 
-    const decryptedRefresh = decryptSecret(
+    const decryptedRefresh = safeDecryptSecret(
       connection.refreshTokenEncrypted,
       this.config.encryptionKey,
     );
@@ -454,12 +476,14 @@ export class GmailService {
     }));
   }
 
+  private readonly inFlightSends = new Map<string, Promise<GmailSendResponse>>();
+
   createConnectUrl(userId: string): string {
     this.assertConfigured();
     const state = jwt.sign(
       { sub: userId, type: "gmail_oauth_state" } satisfies GmailStatePayload,
-      this.config.stateSecret,
-      { expiresIn: "10m" },
+      deriveGmailStateSecret(this.config.stateSecret),
+      { algorithm: "HS256", expiresIn: "10m", jwtid: crypto.randomUUID() },
     );
     return this.oauthAdapter.buildAuthorizationUrl(state);
   }
@@ -472,7 +496,9 @@ export class GmailService {
 
     let payload: GmailStatePayload;
     try {
-      const decoded = jwt.verify(params.state, this.config.stateSecret) as Partial<GmailStatePayload>;
+      const decoded = jwt.verify(params.state, deriveGmailStateSecret(this.config.stateSecret), {
+        algorithms: ["HS256"],
+      }) as Partial<GmailStatePayload>;
       if (decoded.type !== "gmail_oauth_state" || typeof decoded.sub !== "string" || !decoded.sub) {
         throw new Error("Invalid state payload");
       }
@@ -528,6 +554,13 @@ export class GmailService {
   }
 
   async sendEmail(userId: string, input: SendGmailEmailRequest): Promise<GmailSendResponse> {
+    const flightKey = `${userId}:${input.idempotencyKey}`;
+    const inFlight = this.inFlightSends.get(flightKey);
+    if (inFlight) {
+      const firstResult = await inFlight;
+      return { ...firstResult, deduplicated: true };
+    }
+
     const existingLog = await this.repo.findLogByIdempotencyKey(userId, input.idempotencyKey);
     if (existingLog && existingLog.action === "SENT" && existingLog.gmailMessageId) {
       const connection = await this.repo.findByUserId(userId);
@@ -540,34 +573,60 @@ export class GmailService {
       };
     }
 
-    const { connection, accessToken } = await this.ensureValidAccessToken(userId, GMAIL_SEND_SCOPE);
+    const task = (async (): Promise<GmailSendResponse> => {
+      const { connection, accessToken } = await this.ensureValidAccessToken(
+        userId,
+        GMAIL_SEND_SCOPE,
+      );
 
-    const rawMime = buildRawMimeMessage({
-      from: connection.gmailEmail,
-      to: input.to,
-      subject: input.subject,
-      textBody: input.body,
-      htmlBody: input.htmlBody,
-    });
+      const rawMime = buildRawMimeMessage({
+        from: connection.gmailEmail,
+        to: input.to,
+        subject: input.subject,
+        textBody: input.body,
+        htmlBody: input.htmlBody,
+      });
 
-    // Only record SENT after Gmail confirms delivery.
-    const { messageId, threadId } = await this.oauthAdapter.sendMessage(accessToken, rawMime);
+      // Only record SENT after Gmail confirms delivery.
+      const { messageId, threadId } = await this.oauthAdapter.sendMessage(accessToken, rawMime);
 
-    const log = await this.repo.createLog({
-      userId,
-      action: "SENT",
-      idempotencyKey: input.idempotencyKey,
-      gmailMessageId: messageId,
-      recipientEmail: input.to,
-      subject: input.subject,
-    });
+      try {
+        const log = await this.repo.createLog({
+          userId,
+          action: "SENT",
+          idempotencyKey: input.idempotencyKey,
+          gmailMessageId: messageId,
+          recipientEmail: input.to,
+          subject: input.subject,
+        });
 
-    return {
-      messageId,
-      threadId,
-      gmailEmail: connection.gmailEmail,
-      sentAt: log.createdAt.toISOString(),
-    };
+        return {
+          messageId,
+          threadId,
+          gmailEmail: connection.gmailEmail,
+          sentAt: log.createdAt.toISOString(),
+        };
+      } catch (err) {
+        if (err instanceof AppError && err.code === "CONFLICT") {
+          const raceLog = await this.repo.findLogByIdempotencyKey(userId, input.idempotencyKey);
+          return {
+            messageId: raceLog?.gmailMessageId ?? messageId,
+            threadId,
+            gmailEmail: connection.gmailEmail,
+            sentAt: (raceLog?.createdAt ?? new Date()).toISOString(),
+            deduplicated: true,
+          };
+        }
+        throw err;
+      }
+    })();
+
+    this.inFlightSends.set(flightKey, task);
+    try {
+      return await task;
+    } finally {
+      this.inFlightSends.delete(flightKey);
+    }
   }
 
   async disconnect(userId: string): Promise<void> {

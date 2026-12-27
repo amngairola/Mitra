@@ -33,7 +33,9 @@ export function FileDropzone({
   };
 
   const onChange = (event: ChangeEvent<HTMLInputElement>) => {
-    handleFile(event.target.files?.[0]);
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    handleFile(file);
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {

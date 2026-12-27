@@ -47,14 +47,18 @@ export function createPublicProfileController(
   };
 
   const checkSlug: RequestHandler = async (req, res) => {
-    const slug = (res.locals.validatedParams?.slug ?? req.params.slug ?? "") as string;
+    const validatedParams = (res.locals.validated as { params?: { slug?: string } } | undefined)
+      ?.params;
+    const slug = validatedParams?.slug ?? String(req.params.slug ?? "");
     const currentUserId = readOptionalUserId(req.headers.authorization, tokenConfig);
     const result = await publicProfileService.checkSlug(slug, currentUserId);
     res.status(200).json(result);
   };
 
   const getPublic: RequestHandler = async (req, res) => {
-    const slug = (res.locals.validatedParams?.slug ?? req.params.slug ?? "") as string;
+    const validatedParams = (res.locals.validated as { params?: { slug?: string } } | undefined)
+      ?.params;
+    const slug = validatedParams?.slug ?? String(req.params.slug ?? "");
     const result = await publicProfileService.getPublicBySlug(slug);
     res.setHeader("Cache-Control", "no-store");
     res.status(200).json(result);
