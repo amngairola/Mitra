@@ -359,7 +359,20 @@ export function ProfileView() {
       toast.success("Resume uploaded and processed.");
       setSelectedResumeFile(null);
     } catch (error) {
-      toast.error(error instanceof ApiClientError ? error.message : "Resume upload failed.");
+      const hasExistingResume = Boolean(data.resume);
+      if (error instanceof ApiClientError && error.status < 500) {
+        toast.error(
+          hasExistingResume
+            ? `${error.message} Your previous resume is still available.`
+            : error.message,
+        );
+      } else {
+        toast.error(
+          hasExistingResume
+            ? "Resume upload failed. Your previous resume is still available."
+            : "Resume upload failed. Please try again.",
+        );
+      }
     }
   };
 

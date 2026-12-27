@@ -236,7 +236,9 @@ export interface ProfileRepository {
   deleteExperience(userId: string, id: string): Promise<boolean>;
 
   getLatestResume(userId: string): Promise<ResumeEntity | null>;
+  listResumes?(userId: string): Promise<ResumeEntity[]>;
   saveResume(userId: string, input: { fileUrl: string; extractedText: string }): Promise<ResumeEntity>;
+  deleteResume?(userId: string, id: string): Promise<boolean>;
 
   listMedia(userId: string): Promise<ProfileMediaEntity[]>;
   createMedia(

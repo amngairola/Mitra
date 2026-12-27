@@ -751,5 +751,83 @@ https://trackr-io.vercel.app/
 
       await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
     });
+
+    it("replaces active resume in real PostgreSQL, deletes old file/row, and isolates other users", async () => {
+      const storedFiles = new Set<string>();
+      const deletedFiles: string[] = [];
+      let seq = 0;
+
+      const pgApp = createApp({
+        tokenConfig: TOKEN_CONFIG,
+        googleTokenVerifier: mockGoogleVerifier,
+        resumeStorage: {
+          async savePdf(userId) {
+            seq += 1;
+            const url = `/uploads/resumes/${userId}-pg-${seq}.pdf`;
+            storedFiles.add(url);
+            return url;
+          },
+          async deleteFile(fileUrl, ownerUserId) {
+            if (ownerUserId && !fileUrl.startsWith(`/uploads/resumes/${ownerUserId}-`)) return;
+            deletedFiles.push(fileUrl);
+            storedFiles.delete(fileUrl);
+          },
+        },
+      });
+
+      const emailResA = `pg-res-a-${runTag}@example.com`;
+      const emailResB = `pg-res-b-${runTag}@example.com`;
+
+      const regA = await request(pgApp).post("/api/auth/register").send({
+        name: "Resume User A",
+        email: emailResA,
+        password: "StrongPassword123",
+      });
+      const regB = await request(pgApp).post("/api/auth/register").send({
+        name: "Resume User B",
+        email: emailResB,
+        password: "StrongPassword123",
+      });
+      const userAId = regA.body.user.id as string;
+      const userBId = regB.body.user.id as string;
+      const authA = { Authorization: `Bearer ${regA.body.accessToken as string}` };
+      const authB = { Authorization: `Bearer ${regB.body.accessToken as string}` };
+
+      try {
+        const pdf1 = buildSampleResumePdf(["Resume User A", "Skills", "React, TypeScript"]);
+        const pdf2 = buildSampleResumePdf(["Resume User A", "Skills", "React, Node.js, PostgreSQL"]);
+        const pdfB = buildSampleResumePdf(["Resume User B", "Skills", "Python"]);
+
+        const upA1 = await request(pgApp)
+          .post("/api/profile/resume")
+          .set(authA)
+          .attach("resume", pdf1, { filename: "a1.pdf", contentType: "application/pdf" });
+        const upB1 = await request(pgApp)
+          .post("/api/profile/resume")
+          .set(authB)
+          .attach("resume", pdfB, { filename: "b1.pdf", contentType: "application/pdf" });
+        expect(upA1.status).toBe(201);
+        expect(upB1.status).toBe(201);
+
+        const urlA1 = upA1.body.resume.fileUrl as string;
+        const urlB1 = upB1.body.resume.fileUrl as string;
+
+        const upA2 = await request(pgApp)
+          .post("/api/profile/resume")
+          .set(authA)
+          .attach("resume", pdf2, { filename: "a2.pdf", contentType: "application/pdf" });
+        expect(upA2.status).toBe(201);
+        const urlA2 = upA2.body.resume.fileUrl as string;
+
+        expect(await prisma.resume.count({ where: { userId: userAId } })).toBe(1);
+        expect(await prisma.resume.count({ where: { userId: userBId } })).toBe(1);
+        expect(deletedFiles).toEqual([urlA1]);
+        expect(storedFiles.has(urlA1)).toBe(false);
+        expect(storedFiles.has(urlA2)).toBe(true);
+        expect(storedFiles.has(urlB1)).toBe(true);
+      } finally {
+        await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
+      }
+    });
   },
 );

@@ -498,4 +498,52 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
       vi.useRealTimers();
     }
   });
+
+  it("removes internal technical details from user-facing UI and preserves AI outreach approval boundary", () => {
+    const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, rel), "utf8");
+
+    const settingsSrc = read("../src/components/features/settings/settings-view.tsx");
+    expect(settingsSrc).not.toContain("AES-256");
+    expect(settingsSrc).not.toContain("Callback URI");
+    expect(settingsSrc).not.toContain("missingEnvVars");
+    expect(settingsSrc).not.toContain("configErrors");
+    expect(settingsSrc).not.toContain("refresh session cookie");
+    expect(settingsSrc).not.toContain("OAuth credentials");
+    expect(settingsSrc).toContain("Not connected");
+    expect(settingsSrc).toContain("Connected account:");
+
+    const loginSrc = read("../src/components/features/auth/login-form.tsx");
+    const registerSrc = read("../src/components/features/auth/register-form.tsx");
+    for (const src of [loginSrc, registerSrc]) {
+      expect(src).not.toContain("AUTH_SECRET");
+      expect(src).not.toContain("AUTH_GOOGLE_ID");
+      expect(src).not.toContain("AUTH_GOOGLE_SECRET");
+      expect(src).not.toContain("missingGoogleEnvVars");
+    }
+    expect(loginSrc).toContain("AccessDenied");
+    expect(loginSrc).toContain("approved test user");
+
+    const outreachSrc = read("../src/components/features/outreach/outreach-workspace.tsx");
+    const emailComposerSrc = read("../src/components/features/emails/email-composer.tsx");
+    const approvalSrc = read("../src/components/features/emails/email-approval-dialog.tsx");
+    expect(outreachSrc).not.toContain("Draft ID:");
+    expect(emailComposerSrc).not.toContain("Draft ID:");
+    expect(approvalSrc).not.toContain("Gmail API");
+    expect(outreachSrc).toContain("useGenerateOutreach");
+    expect(outreachSrc).toContain("EmailApprovalDialog");
+    expect(outreachSrc).toContain("Standard referral request");
+    expect(outreachSrc).toContain("Short referral request");
+    expect(outreachSrc).toContain("Project-focused");
+    expect(outreachSrc).toContain("Connection message");
+    expect(outreachSrc).toContain("Direct referral request");
+    expect(outreachSrc).toContain("Follow-up after connecting");
+
+    const addJobSrc = read("../src/components/features/jobs/add-job-dialog.tsx");
+    const addRefSrc = read("../src/components/features/referrals/add-referral-dialog.tsx");
+    const authShellSrc = read("../src/components/layout/auth-shell.tsx");
+    expect(addJobSrc).not.toContain("Tesseract OCR");
+    expect(addRefSrc).not.toContain("Tesseract OCR");
+    expect(authShellSrc).not.toContain("JWT");
+    expect(authShellSrc).not.toContain("HttpOnly");
+  });
 });

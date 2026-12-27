@@ -13,6 +13,9 @@
   "dependencies": {
     "@applyflow/database": "*",
     "@applyflow/shared": "*",
+    "@langchain/core": "^1.5.7",
+    "@langchain/google-genai": "^2.3.12",
+    "@langchain/langgraph": "^1.8.2",
     "bcryptjs": "^3.0.3",
     "cheerio": "^1.2.0",
     "cookie-parser": "^1.4.7",

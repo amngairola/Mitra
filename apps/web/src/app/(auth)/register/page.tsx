@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { getMissingGoogleAuthEnvVars } from "@/auth";
+import { isGoogleAuthConfigured } from "@/auth";
 import { RegisterForm } from "@/components/features/auth/register-form";
 
 export const dynamic = "force-dynamic";
@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 };
 
 export default function RegisterPage() {
-  const missingGoogleEnvVars = getMissingGoogleAuthEnvVars();
+  const configured = isGoogleAuthConfigured();
 
-  return <RegisterForm missingGoogleEnvVars={missingGoogleEnvVars} />;
+  return <RegisterForm isGoogleConfigured={configured} />;
 }

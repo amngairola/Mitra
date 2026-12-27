@@ -31,6 +31,10 @@ import {
   parseResumeText,
   type ParsedResumeData,
 } from "../../utils/resumeParser.js";
+import {
+  enqueuePendingResumeDeletion,
+  retryPendingResumeDeletions,
+} from "../../utils/resumeCleanup.js";
 import { repairUserProfileRecords, type ProfileRepairReport } from "./profileRepair.js";
 
 function toDateOrNull(value: string | null | undefined): Date | null {
@@ -305,6 +309,12 @@ export class ProfileService {
 
     try {
       const existingFull = await this.repo.getFullProfile(userId);
+      const previousResumes = this.repo.listResumes
+        ? await this.repo.listResumes(userId)
+        : existingFull?.resume
+          ? [existingFull.resume]
+          : [];
+
       const resume = await this.repo.saveResume(userId, {
         fileUrl,
         extractedText,
@@ -375,12 +385,34 @@ export class ProfileService {
         }
       }
 
+      // Only delete previous resume records and files AFTER the replacement is safely persisted.
+      for (const oldResume of previousResumes) {
+        if (oldResume.id === resume.id) continue;
+        if (this.repo.deleteResume) {
+          await this.repo.deleteResume(userId, oldResume.id);
+        }
+        if (oldResume.fileUrl && oldResume.fileUrl !== fileUrl) {
+          try {
+            await this.storage.deleteFile(oldResume.fileUrl, userId);
+          } catch (cleanupError) {
+            enqueuePendingResumeDeletion(userId, oldResume.fileUrl, cleanupError);
+          }
+        }
+      }
+
+      // Best-effort retry for any previously queued cleanup owned by this user.
+      await retryPendingResumeDeletions(this.storage, userId);
+
       return {
         resume: toResumeDTO(resume),
         parsed,
       };
     } catch (error) {
-      await this.storage.deleteFile(fileUrl).catch(() => undefined);
+      try {
+        await this.storage.deleteFile(fileUrl, userId);
+      } catch (cleanupError) {
+        enqueuePendingResumeDeletion(userId, fileUrl, cleanupError);
+      }
       throw error;
     }
   }

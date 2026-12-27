@@ -6,6 +6,8 @@ import type { GmailService } from "../modules/gmail/gmail.service.js";
 import { healthRouter } from "../modules/health/health.routes.js";
 import { createJobsRouter } from "../modules/jobs/jobs.routes.js";
 import type { JobsService } from "../modules/jobs/jobs.service.js";
+import { createOutreachRouter } from "../modules/outreach/outreach.routes.js";
+import type { OutreachService } from "../modules/outreach/outreach.service.js";
 import { createProfileRouter } from "../modules/profile/profile.routes.js";
 import type { ProfileService } from "../modules/profile/profile.service.js";
 import { createReferralsRouter } from "../modules/referrals/referrals.routes.js";
@@ -17,6 +19,7 @@ export interface ApiRouterDeps {
   jobsService: JobsService;
   referralsService: ReferralsService;
   gmailService: GmailService;
+  outreachService: OutreachService;
   requireAuth: RequestHandler;
 }
 
@@ -29,6 +32,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   router.use("/jobs", createJobsRouter(deps.jobsService, deps.requireAuth));
   router.use("/referrals", createReferralsRouter(deps.referralsService, deps.requireAuth));
   router.use("/gmail", createGmailRouter(deps.gmailService, deps.requireAuth));
+  router.use("/outreach", createOutreachRouter(deps.outreachService, deps.requireAuth));
 
   return router;
 }

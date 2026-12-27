@@ -15,6 +15,11 @@ import {
   type GmailOAuthConfig,
 } from "./modules/gmail/gmail.service.js";
 import { JobsService } from "./modules/jobs/jobs.service.js";
+import {
+  createDefaultGeminiOutreachRunner,
+  OutreachService,
+  type OutreachLlmRunner,
+} from "./modules/outreach/outreach.service.js";
 import { ProfileService } from "./modules/profile/profile.service.js";
 import { ReferralsService } from "./modules/referrals/referrals.service.js";
 import type {
@@ -46,6 +51,7 @@ export interface CreateAppOptions {
   gmailRepository?: GmailRepository;
   gmailOAuthConfig?: GmailOAuthConfig;
   gmailOAuthAdapter?: GmailOAuthAdapter;
+  outreachLlmRunner?: OutreachLlmRunner;
   googleTokenVerifier?: GoogleTokenVerifier;
   resumeStorage?: ResumeStorage;
   ocrEngine?: OcrEngine;
@@ -66,23 +72,26 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const ocrEngine = options.ocrEngine ?? defaultTesseractOcrEngine;
   const urlFetcher = options.urlFetcher ?? createSafePublicUrlFetcher();
 
+  const profileRepo = options.profileRepository ?? prismaProfileRepository;
+  const jobsRepo = options.jobsRepository ?? prismaJobsRepository;
+  const referralsRepo = options.referralsRepository ?? prismaReferralsRepository;
+
   const authService = new AuthService(
     options.authRepository ?? prismaAuthRepository,
     options.googleTokenVerifier ?? defaultGoogleTokenVerifier,
     tokenConfig,
   );
   const profileService = new ProfileService(
-    options.profileRepository ?? prismaProfileRepository,
+    profileRepo,
     options.resumeStorage ?? localDiskResumeStorage,
   );
-  const jobsService = new JobsService(
-    options.jobsRepository ?? prismaJobsRepository,
-    ocrEngine,
-    urlFetcher,
-  );
-  const referralsService = new ReferralsService(
-    options.referralsRepository ?? prismaReferralsRepository,
-    ocrEngine,
+  const jobsService = new JobsService(jobsRepo, ocrEngine, urlFetcher);
+  const referralsService = new ReferralsService(referralsRepo, ocrEngine);
+  const outreachService = new OutreachService(
+    profileRepo,
+    referralsRepo,
+    jobsRepo,
+    options.outreachLlmRunner ?? createDefaultGeminiOutreachRunner(),
   );
   const gmailConfig = options.gmailOAuthConfig ?? getDefaultGmailOAuthConfig();
   const gmailService = new GmailService(
@@ -100,6 +109,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       jobsService,
       referralsService,
       gmailService,
+      outreachService,
       requireAuth,
     }),
   );

@@ -80,7 +80,7 @@ export function AuthShell({ children }: AuthShellProps) {
         </div>
 
         <p className="text-center text-xs text-zinc-500">
-          Secured with ApplyFlow JWT sessions &amp; HttpOnly refresh cookies.
+          Keep your applications, career profile, and referral outreach organized in one place.
         </p>
       </div>
     </div>

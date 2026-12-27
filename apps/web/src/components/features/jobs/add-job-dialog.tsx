@@ -276,7 +276,7 @@ export function AddJobDialog({ open, onOpenChange }: AddJobDialogProps) {
                 <FileDropzone
                   accept="image/png,image/jpeg,image/webp"
                   label="Upload job posting screenshot"
-                  helperText="PNG, JPG, or WEBP (max 5 MB). Text is extracted with Tesseract OCR and screenshots are immediately discarded."
+                  helperText="PNG, JPG, or WEBP (max 5 MB). Text is extracted automatically and screenshots are immediately discarded."
                   selectedFileName={screenshotFile?.name}
                   previewUrl={previewUrl}
                   onFileSelected={setScreenshotFile}

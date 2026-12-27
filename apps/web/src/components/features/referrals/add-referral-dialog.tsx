@@ -263,7 +263,7 @@ export function AddReferralDialog({ open, onOpenChange }: AddReferralDialogProps
                 <FileDropzone
                   accept="image/png,image/jpeg,image/webp"
                   label="Upload profile or contact screenshot"
-                  helperText="PNG, JPG, or WEBP (max 5 MB). Processed with Tesseract OCR and deleted immediately afterwards."
+                  helperText="PNG, JPG, or WEBP (max 5 MB). Text is extracted automatically and screenshots are immediately discarded."
                   selectedFileName={screenshotFile?.name}
                   previewUrl={previewUrl}
                   onFileSelected={setScreenshotFile}

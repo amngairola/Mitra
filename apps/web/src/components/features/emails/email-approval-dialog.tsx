@@ -75,8 +75,7 @@ export function EmailApprovalDialog({
 
         <Alert variant="info">
           <AlertDescription>
-            Confirming will immediately send this email through your connected Gmail account via the
-            Gmail API.
+            Confirming will immediately send this email from your connected Gmail account.
           </AlertDescription>
         </Alert>
 

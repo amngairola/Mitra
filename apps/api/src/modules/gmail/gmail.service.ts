@@ -338,15 +338,21 @@ export class GmailService {
   private assertConfigured(): void {
     const missing = getMissingGmailEnvVars(this.config);
     if (missing.length > 0) {
+      console.error(`[gmail.oauth] misconfigured missingCount=${missing.length}`);
       throw new AppError(
         503,
         "GMAIL_NOT_CONFIGURED",
-        `Gmail OAuth is not configured on this server (missing: ${missing.join(", ")}).`,
+        "Gmail connection is currently unavailable. Please try again later.",
       );
     }
     const errors = getGmailConfigValidationErrors(this.config);
     if (errors.length > 0) {
-      throw new AppError(503, "GMAIL_OAUTH_MISCONFIGURED", errors[0]!);
+      console.error(`[gmail.oauth] config_invalid count=${errors.length}`);
+      throw new AppError(
+        503,
+        "GMAIL_OAUTH_MISCONFIGURED",
+        "Gmail connection is currently unavailable. Please try again later.",
+      );
     }
   }
 

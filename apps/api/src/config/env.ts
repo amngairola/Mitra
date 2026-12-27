@@ -34,6 +34,8 @@ const envSchema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().trim().optional().default(""),
   GMAIL_OAUTH_REDIRECT_URI: z.string().trim().optional().default(""),
   GMAIL_TOKEN_ENCRYPTION_KEY: z.string().trim().optional().default(""),
+  GEMINI_API_KEY: z.string().trim().optional().default(""),
+  GEMINI_MODEL: z.string().trim().min(1).default("gemini-2.5-flash"),
   FRONTEND_URL: z.string().trim().url().optional(),
   UPLOAD_DIR: z.string().trim().min(1).default("./uploads/resumes"),
   MAX_RESUME_SIZE_MB: z.coerce.number().positive().max(25).default(5),

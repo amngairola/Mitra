@@ -6,7 +6,7 @@ import { env } from "../config/env.js";
 export interface ResumeStorage {
   savePdf(userId: string, buffer: Buffer): Promise<string>;
   readFile?(fileUrl: string): Promise<Buffer | null>;
-  deleteFile(fileUrl: string): Promise<void>;
+  deleteFile(fileUrl: string, ownerUserId?: string): Promise<void>;
 }
 
 const RESUME_URL_PREFIX = "/uploads/resumes/";
@@ -43,9 +43,15 @@ export const localDiskResumeStorage: ResumeStorage = {
     }
   },
 
-  async deleteFile(fileUrl: string): Promise<void> {
+  async deleteFile(fileUrl: string, ownerUserId?: string): Promise<void> {
     if (!fileUrl.startsWith(RESUME_URL_PREFIX)) return;
     const fileName = path.basename(fileUrl);
+    if (ownerUserId !== undefined) {
+      const safeUserSegment = ownerUserId.replace(/[^a-zA-Z0-9_-]/g, "");
+      if (!safeUserSegment || !fileName.startsWith(`${safeUserSegment}-`)) {
+        return;
+      }
+    }
     const baseDir = path.resolve(process.cwd(), env.UPLOAD_DIR);
     const targetPath = path.resolve(baseDir, fileName);
 

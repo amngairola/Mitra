@@ -22,16 +22,15 @@ import { useAuth } from "@/providers/auth-provider";
 import { authService } from "@/services/auth.service";
 
 interface RegisterFormProps {
-  missingGoogleEnvVars?: string[];
+  isGoogleConfigured?: boolean;
 }
 
-export function RegisterForm({ missingGoogleEnvVars = [] }: RegisterFormProps) {
+export function RegisterForm({ isGoogleConfigured = true }: RegisterFormProps) {
   const router = useRouter();
   const { setSession } = useAuth();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ title: string; message: string } | null>(null);
-  const isGoogleConfigured = missingGoogleEnvVars.length === 0;
 
   const {
     register,
@@ -96,8 +95,8 @@ export function RegisterForm({ missingGoogleEnvVars = [] }: RegisterFormProps) {
   const handleGoogleClick = async () => {
     if (!isGoogleConfigured) {
       setFeedback({
-        title: "Google Sign-In not configured",
-        message: `Missing server OAuth configuration: ${missingGoogleEnvVars.join(", ")}.`,
+        title: "Google Sign-In unavailable",
+        message: "Google Sign-In is currently unavailable. Please register with your email and password.",
       });
       return;
     }
@@ -133,9 +132,10 @@ export function RegisterForm({ missingGoogleEnvVars = [] }: RegisterFormProps) {
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
             <div>
-              <AlertTitle>Google Sign-In not configured</AlertTitle>
+              <AlertTitle>Google Sign-In unavailable</AlertTitle>
               <AlertDescription>
-                {`Missing server OAuth configuration: ${missingGoogleEnvVars.join(", ")}.`}
+                Google Sign-In is currently unavailable. Please register with your email and
+                password.
               </AlertDescription>
             </div>
           </Alert>

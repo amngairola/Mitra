@@ -272,6 +272,9 @@ export const prismaProfileRepository: ProfileRepository = {
   getLatestResume(userId) {
     return prisma.resume.findFirst({ where: { userId }, orderBy: { uploadedAt: "desc" } });
   },
+  listResumes(userId) {
+    return prisma.resume.findMany({ where: { userId }, orderBy: { uploadedAt: "desc" } });
+  },
   saveResume(userId, input) {
     return prisma.resume.create({
       data: {
@@ -280,6 +283,10 @@ export const prismaProfileRepository: ProfileRepository = {
         extractedText: input.extractedText,
       },
     });
+  },
+  async deleteResume(userId, id) {
+    const result = await prisma.resume.deleteMany({ where: { id, userId } });
+    return result.count > 0;
   },
 
   listMedia(userId) {

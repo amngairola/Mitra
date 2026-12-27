@@ -1,5 +1,10 @@
 "use client";
 
+import type {
+  EmailOutreachMode,
+  LinkedInOutreachMode,
+  OutreachAlternativeDTO,
+} from "@applyflow/shared";
 import {
   AlertCircle,
   Check,
@@ -12,6 +17,7 @@ import {
   Mail,
   RefreshCw,
   Send,
+  Sparkles,
   Users,
 } from "lucide-react";
 import Link from "next/link";
@@ -43,6 +49,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useCreateGmailDraft, useGmailStatus, useSendGmailEmail } from "@/hooks/use-gmail";
 import { useJobs } from "@/hooks/use-jobs";
+import { useGenerateOutreach } from "@/hooks/use-outreach";
 import { useProfile } from "@/hooks/use-profile";
 import { useReferrals } from "@/hooks/use-referrals";
 import { ApiClientError } from "@/lib/api-client";
@@ -50,11 +57,27 @@ import { buildLinkedInMessageTemplate, buildReferralEmailTemplate } from "@/lib/
 import { getInitials } from "@/lib/format";
 import type { EmailTone } from "@/types";
 
+const EMAIL_MODES: ReadonlyArray<{ value: EmailOutreachMode; label: string }> = [
+  { value: "standard", label: "Standard referral request" },
+  { value: "short", label: "Short referral request" },
+  { value: "project_focused", label: "Project-focused" },
+];
+
+const LINKEDIN_MODES: ReadonlyArray<{ value: LinkedInOutreachMode; label: string }> = [
+  { value: "connection", label: "Connection message" },
+  { value: "direct_referral", label: "Direct referral request" },
+  { value: "follow_up", label: "Follow-up after connecting" },
+];
+
 function createIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
   return `outreach-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function countWords(text: string): number {
+  return text.trim() ? text.trim().split(/\s+/).length : 0;
 }
 
 export function OutreachWorkspace() {
@@ -65,6 +88,7 @@ export function OutreachWorkspace() {
   const gmailStatusQuery = useGmailStatus();
   const createGmailDraft = useCreateGmailDraft();
   const sendGmailEmail = useSendGmailEmail();
+  const generateOutreach = useGenerateOutreach();
   const { copiedKey, copy } = useCopyToClipboard();
 
   const contacts = referralsQuery.data?.referrals ?? [];
@@ -76,10 +100,19 @@ export function OutreachWorkspace() {
   const [selectedContactId, setSelectedContactId] = useState<string>(
     searchParams.get("contactId") ?? "",
   );
+  const [selectedJobId, setSelectedJobId] = useState<string>("");
+  const [activeTab, setActiveTab] = useState<"linkedin" | "email">("linkedin");
   const [tone, setTone] = useState<EmailTone>("friendly");
+  const [emailMode, setEmailMode] = useState<EmailOutreachMode>("standard");
+  const [linkedinMode, setLinkedinMode] = useState<LinkedInOutreachMode>("direct_referral");
+  const [customInstruction, setCustomInstruction] = useState("");
+  const [linkedinAlternatives, setLinkedinAlternatives] = useState<OutreachAlternativeDTO[]>([]);
+  const [emailAlternatives, setEmailAlternatives] = useState<OutreachAlternativeDTO[]>([]);
+  const [selectedAltId, setSelectedAltId] = useState<string | null>(null);
   const [linkedinText, setLinkedinText] = useState("");
   const [emailSubject, setEmailSubject] = useState("");
   const [emailBody, setEmailBody] = useState("");
+  const [aiFeedback, setAiFeedback] = useState<string | null>(null);
   const [approvalOpen, setApprovalOpen] = useState(false);
   const [deliveryFeedback, setDeliveryFeedback] = useState<{
     variant: "success" | "destructive";
@@ -95,39 +128,19 @@ export function OutreachWorkspace() {
   }, [contacts, selectedContactId]);
 
   const selectedContact = contacts.find((c) => c.id === selectedContactId);
-  const relatedJob = jobs.find(
-    (j) =>
-      selectedContact &&
-      j.company.toLowerCase() === selectedContact.company.toLowerCase(),
-  );
-
-  const generateLinkedIn = () => {
-    if (!selectedContact) return;
-    const message = buildLinkedInMessageTemplate({
-      contact: selectedContact,
-      tone,
-      jobTitle: relatedJob?.role,
-      candidateName,
-    });
-    setLinkedinText(message);
-    toast.info(`Loaded ${tone} LinkedIn starter template.`);
-  };
-
-  const generateEmail = () => {
-    if (!selectedContact) return;
-    const draft = buildReferralEmailTemplate({
-      contact: selectedContact,
-      tone,
-      jobTitle: relatedJob?.role,
-      candidateName,
-    });
-    setEmailSubject(draft.subject);
-    setEmailBody(draft.body);
-    toast.info(`Loaded ${tone} referral email starter template.`);
-  };
+  const relatedJob =
+    (selectedJobId ? jobs.find((j) => j.id === selectedJobId) : undefined) ??
+    jobs.find(
+      (j) =>
+        selectedContact && j.company.toLowerCase() === selectedContact.company.toLowerCase(),
+    );
 
   useEffect(() => {
     if (!selectedContact) return;
+    setLinkedinAlternatives([]);
+    setEmailAlternatives([]);
+    setSelectedAltId(null);
+    setAiFeedback(null);
     setLinkedinText(
       buildLinkedInMessageTemplate({
         contact: selectedContact,
@@ -145,6 +158,80 @@ export function OutreachWorkspace() {
     setEmailSubject(draft.subject);
     setEmailBody(draft.body);
   }, [selectedContact, relatedJob?.role, tone, candidateName]);
+
+  const loadStarterLinkedIn = () => {
+    if (!selectedContact) return;
+    setLinkedinText(
+      buildLinkedInMessageTemplate({
+        contact: selectedContact,
+        tone,
+        jobTitle: relatedJob?.role,
+        candidateName,
+      }),
+    );
+    toast.info(`Loaded ${tone} LinkedIn starter template.`);
+  };
+
+  const loadStarterEmail = () => {
+    if (!selectedContact) return;
+    const draft = buildReferralEmailTemplate({
+      contact: selectedContact,
+      tone,
+      jobTitle: relatedJob?.role,
+      candidateName,
+    });
+    setEmailSubject(draft.subject);
+    setEmailBody(draft.body);
+    toast.info(`Loaded ${tone} referral email starter template.`);
+  };
+
+  const handleGenerateAlternatives = async (channel: "email" | "linkedin") => {
+    if (!selectedContact) return;
+    setAiFeedback(null);
+    try {
+      const result = await generateOutreach.mutateAsync({
+        channel,
+        mode: channel === "email" ? emailMode : linkedinMode,
+        contactId: selectedContact.id,
+        jobId: relatedJob?.id ?? null,
+        customInstruction: customInstruction.trim() || undefined,
+      });
+
+      const first = result.alternatives[0];
+      if (channel === "email") {
+        setEmailAlternatives(result.alternatives);
+        if (first) {
+          setSelectedAltId(first.id);
+          setEmailSubject(first.subject ?? "");
+          setEmailBody(first.body);
+        }
+      } else {
+        setLinkedinAlternatives(result.alternatives);
+        if (first) {
+          setSelectedAltId(first.id);
+          setLinkedinText(first.body);
+        }
+      }
+      toast.success(`Generated ${result.alternatives.length} personalized suggestions.`);
+    } catch (error) {
+      const message =
+        error instanceof ApiClientError
+          ? error.message
+          : "Unable to generate suggestions right now. You can edit the starter template below.";
+      setAiFeedback(message);
+      toast.error(message);
+    }
+  };
+
+  const selectAlternative = (channel: "email" | "linkedin", alt: OutreachAlternativeDTO) => {
+    setSelectedAltId(alt.id);
+    if (channel === "email") {
+      setEmailSubject(alt.subject ?? "");
+      setEmailBody(alt.body);
+    } else {
+      setLinkedinText(alt.body);
+    }
+  };
 
   const handleCopyLinkedIn = async () => {
     if (!selectedContact) return;
@@ -170,7 +257,7 @@ export function OutreachWorkspace() {
       setDeliveryFeedback({
         variant: "success",
         title: "Draft saved to Gmail",
-        message: `Saved draft in ${result.gmailEmail} (Draft ID: ${result.draftId}).`,
+        message: `Draft saved in ${result.gmailEmail}.`,
       });
       toast.success("Draft saved to Gmail.");
     } catch (error) {
@@ -271,12 +358,13 @@ export function OutreachWorkspace() {
   }
 
   const recipientEmail = selectedContact?.email ?? "";
+  const isGenerating = generateOutreach.isPending;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Referral Outreach"
-        description="Draft LinkedIn messages or send referral emails through your connected Gmail account."
+        description="Draft concise LinkedIn messages or personalized referral emails using your saved profile and contact details."
       />
 
       {!gmailStatusQuery.isLoading && !isGmailConnected && (
@@ -286,8 +374,8 @@ export function OutreachWorkspace() {
             <div className="space-y-0.5">
               <AlertTitle className="text-amber-100">Gmail not connected</AlertTitle>
               <AlertDescription className="text-amber-200/90">
-                Connect Gmail in Settings to save referral drafts or send emails directly. LinkedIn
-                copy remains available.
+                Connect Gmail in Settings to save referral drafts or send approved emails. LinkedIn
+                messages remain ready to copy.
               </AlertDescription>
             </div>
             <Button size="sm" asChild>
@@ -341,6 +429,26 @@ export function OutreachWorkspace() {
               </SelectContent>
             </Select>
 
+            <div className="space-y-1.5">
+              <Label>Target role (optional)</Label>
+              <Select
+                value={selectedJobId || "auto"}
+                onValueChange={(value) => setSelectedJobId(value === "auto" ? "" : value)}
+              >
+                <SelectTrigger aria-label="Select target job">
+                  <SelectValue placeholder="Match by company automatically" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">Auto-match by company</SelectItem>
+                  {jobs.map((job) => (
+                    <SelectItem key={job.id} value={job.id}>
+                      {job.role} · {job.company}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
             {selectedContact && (
               <div className="rounded-xl border border-border bg-[#111114] p-4 space-y-3">
                 <div className="flex items-start gap-3">
@@ -376,8 +484,20 @@ export function OutreachWorkspace() {
               </div>
             )}
 
+            <div className="space-y-1.5">
+              <Label htmlFor="outreach-instruction">Custom focus (optional)</Label>
+              <Textarea
+                id="outreach-instruction"
+                rows={2}
+                value={customInstruction}
+                onChange={(e) => setCustomInstruction(e.target.value)}
+                placeholder="e.g., Mention my real-time code editor project and keep it brief"
+                maxLength={500}
+              />
+            </div>
+
             <div className="space-y-2 pt-1">
-              <Label>Message tone</Label>
+              <Label>Template tone</Label>
               <ToneSelector value={tone} onChange={setTone} />
             </div>
           </CardContent>
@@ -387,12 +507,25 @@ export function OutreachWorkspace() {
           <CardHeader>
             <CardTitle>Outreach Workspace</CardTitle>
             <CardDescription>
-              Switch between LinkedIn DM and Referral Email, edit freely, then copy or send via
-              Gmail.
+              Generate tailored suggestions, pick and edit your favorite, then copy for LinkedIn or
+              send via Gmail after review.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Tabs defaultValue="linkedin">
+            {aiFeedback && (
+              <Alert className="mb-4 border-amber-500/35 bg-amber-500/10 text-amber-100">
+                <AlertCircle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+                <AlertDescription>{aiFeedback}</AlertDescription>
+              </Alert>
+            )}
+
+            <Tabs
+              value={activeTab}
+              onValueChange={(value) => {
+                setActiveTab(value as "linkedin" | "email");
+                setAiFeedback(null);
+              }}
+            >
               <TabsList className="grid w-full grid-cols-2 sm:w-fit">
                 <TabsTrigger value="linkedin">
                   <Linkedin className="h-3.5 w-3.5" />
@@ -405,21 +538,82 @@ export function OutreachWorkspace() {
               </TabsList>
 
               <TabsContent value="linkedin" className="space-y-4">
+                <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
+                  <div className="space-y-1.5 min-w-[220px]">
+                    <Label>Message style</Label>
+                    <Select
+                      value={linkedinMode}
+                      onValueChange={(v) => setLinkedinMode(v as LinkedInOutreachMode)}
+                    >
+                      <SelectTrigger aria-label="Select LinkedIn message style">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {LINKEDIN_MODES.map((m) => (
+                          <SelectItem key={m.value} value={m.value}>
+                            {m.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <Button
+                    type="button"
+                    onClick={() => void handleGenerateAlternatives("linkedin")}
+                    disabled={isGenerating}
+                  >
+                    {isGenerating ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    Generate Alternatives
+                  </Button>
+                </div>
+
+                {linkedinAlternatives.length > 0 && (
+                  <div className="grid gap-3 md:grid-cols-3">
+                    {linkedinAlternatives.map((alt) => (
+                      <button
+                        key={alt.id}
+                        type="button"
+                        onClick={() => selectAlternative("linkedin", alt)}
+                        className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                          selectedAltId === alt.id
+                            ? "border-primary bg-primary/10"
+                            : "border-border bg-[#111114] hover:border-zinc-600"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <span className="text-xs font-semibold text-foreground">{alt.label}</span>
+                          <Badge variant="secondary" className="text-[10px] py-0 tabular-nums">
+                            {alt.wordCount}w
+                          </Badge>
+                        </div>
+                        <p className="line-clamp-3 text-[11px] text-muted-foreground leading-relaxed">
+                          {alt.body}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label htmlFor="linkedin-msg">LinkedIn note / DM</Label>
+                  <Label htmlFor="linkedin-msg">LinkedIn note / message</Label>
                   <span className="text-xs text-zinc-500 tabular-nums">
-                    {linkedinText.length} characters
+                    {countWords(linkedinText)} words · {linkedinText.length} characters
                   </span>
                 </div>
                 <Textarea
                   id="linkedin-msg"
-                  rows={8}
+                  rows={7}
                   value={linkedinText}
                   onChange={(event) => setLinkedinText(event.target.value)}
                   className="leading-relaxed"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <Button type="button" variant="outline" onClick={generateLinkedIn}>
+                  <Button type="button" variant="outline" onClick={loadStarterLinkedIn}>
                     <RefreshCw className="h-4 w-4 text-primary" />
                     Load Template
                   </Button>
@@ -435,6 +629,72 @@ export function OutreachWorkspace() {
               </TabsContent>
 
               <TabsContent value="email" className="space-y-4">
+                <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
+                  <div className="space-y-1.5 min-w-[220px]">
+                    <Label>Email style</Label>
+                    <Select
+                      value={emailMode}
+                      onValueChange={(v) => setEmailMode(v as EmailOutreachMode)}
+                    >
+                      <SelectTrigger aria-label="Select referral email style">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {EMAIL_MODES.map((m) => (
+                          <SelectItem key={m.value} value={m.value}>
+                            {m.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <Button
+                    type="button"
+                    onClick={() => void handleGenerateAlternatives("email")}
+                    disabled={isGenerating}
+                  >
+                    {isGenerating ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    Generate Alternatives
+                  </Button>
+                </div>
+
+                {emailAlternatives.length > 0 && (
+                  <div className="grid gap-3 md:grid-cols-3">
+                    {emailAlternatives.map((alt) => (
+                      <button
+                        key={alt.id}
+                        type="button"
+                        onClick={() => selectAlternative("email", alt)}
+                        className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                          selectedAltId === alt.id
+                            ? "border-primary bg-primary/10"
+                            : "border-border bg-[#111114] hover:border-zinc-600"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="text-xs font-semibold text-foreground">{alt.label}</span>
+                          <Badge variant="secondary" className="text-[10px] py-0 tabular-nums">
+                            {alt.wordCount}w
+                          </Badge>
+                        </div>
+                        {alt.subject && (
+                          <p className="truncate text-[11px] font-medium text-zinc-300 mb-1">
+                            {alt.subject}
+                          </p>
+                        )}
+                        <p className="line-clamp-3 text-[11px] text-muted-foreground leading-relaxed">
+                          {alt.body}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <Label htmlFor="outreach-to">Recipient</Label>
@@ -456,7 +716,12 @@ export function OutreachWorkspace() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="outreach-body">Email body</Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="outreach-body">Email body</Label>
+                    <span className="text-xs text-zinc-500 tabular-nums">
+                      {countWords(emailBody)} words
+                    </span>
+                  </div>
                   <Textarea
                     id="outreach-body"
                     rows={10}
@@ -467,7 +732,7 @@ export function OutreachWorkspace() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <Button type="button" variant="outline" onClick={generateEmail}>
+                  <Button type="button" variant="outline" onClick={loadStarterEmail}>
                     <RefreshCw className="h-4 w-4 text-primary" />
                     Load Template
                   </Button>

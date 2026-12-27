@@ -29,17 +29,13 @@ function getSafeNextPath(raw: string | null): string {
   return raw;
 }
 
-function formatMissingConfigMessage(missingVars: string[]): string {
-  if (missingVars.length > 0) {
-    return `Missing server OAuth configuration: ${missingVars.join(", ")}.`;
-  }
-  return "Missing server OAuth configuration (AUTH_SECRET, AUTH_GOOGLE_ID, or AUTH_GOOGLE_SECRET).";
+function formatMissingConfigMessage(): string {
+  return "Google Sign-In is currently unavailable. Please sign in with your email and password.";
 }
 
 function mapAuthError(
   code: string | null,
   fallbackMessage: string | null,
-  missingGoogleEnvVars: string[],
 ): {
   title: string;
   message: string;
@@ -68,19 +64,24 @@ function mapAuthError(
     case "MISSING_GOOGLE_ID_TOKEN":
       return {
         title: "Google verification failed",
-        message: fallbackMessage || "Google identity could not be verified. Please try again.",
+        message: "We could not verify your Google account. Please try again.",
       };
     case "AccessDenied":
+      return {
+        title: "Google Sign-In access denied",
+        message:
+          "Access was denied by Google. If this app is currently in testing, ask the developer to add your Google account as an approved test user.",
+      };
     case "OAuthSignin":
     case "OAuthCallbackError":
       return {
         title: "Google Sign-In failed",
-        message: "Google OAuth could not complete. Check your configuration or try again.",
+        message: "Unable to sign in with Google right now. Please try again.",
       };
     case "Configuration":
       return {
-        title: "Google Sign-In not configured",
-        message: formatMissingConfigMessage(missingGoogleEnvVars),
+        title: "Google Sign-In unavailable",
+        message: formatMissingConfigMessage(),
       };
     default:
       return {
@@ -91,10 +92,10 @@ function mapAuthError(
 }
 
 interface LoginFormProps {
-  missingGoogleEnvVars?: string[];
+  isGoogleConfigured?: boolean;
 }
 
-export function LoginForm({ missingGoogleEnvVars = [] }: LoginFormProps) {
+export function LoginForm({ isGoogleConfigured = true }: LoginFormProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { setSession, status } = useAuth();
@@ -104,7 +105,6 @@ export function LoginForm({ missingGoogleEnvVars = [] }: LoginFormProps) {
   const [feedback, setFeedback] = useState<{ title: string; message: string } | null>(null);
 
   const nextPath = getSafeNextPath(searchParams.get("next"));
-  const isGoogleConfigured = missingGoogleEnvVars.length === 0;
 
   useEffect(() => {
     if (status === "authenticated") {
@@ -115,9 +115,9 @@ export function LoginForm({ missingGoogleEnvVars = [] }: LoginFormProps) {
   useEffect(() => {
     const errorCode = searchParams.get("error");
     if (errorCode) {
-      setFeedback(mapAuthError(errorCode, searchParams.get("message"), missingGoogleEnvVars));
+      setFeedback(mapAuthError(errorCode, searchParams.get("message")));
     }
-  }, [searchParams, missingGoogleEnvVars]);
+  }, [searchParams]);
 
   const {
     register,
@@ -176,8 +176,8 @@ export function LoginForm({ missingGoogleEnvVars = [] }: LoginFormProps) {
   const handleGoogleClick = async () => {
     if (!isGoogleConfigured) {
       setFeedback({
-        title: "Google Sign-In not configured",
-        message: formatMissingConfigMessage(missingGoogleEnvVars),
+        title: "Google Sign-In unavailable",
+        message: formatMissingConfigMessage(),
       });
       return;
     }
@@ -209,8 +209,8 @@ export function LoginForm({ missingGoogleEnvVars = [] }: LoginFormProps) {
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
             <div>
-              <AlertTitle>Google Sign-In not configured</AlertTitle>
-              <AlertDescription>{formatMissingConfigMessage(missingGoogleEnvVars)}</AlertDescription>
+              <AlertTitle>Google Sign-In unavailable</AlertTitle>
+              <AlertDescription>{formatMissingConfigMessage()}</AlertDescription>
             </div>
           </Alert>
         )}

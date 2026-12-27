@@ -24,12 +24,16 @@ export function createGmailController(gmailService: GmailService) {
     const errorParam = typeof req.query.error === "string" ? req.query.error : undefined;
 
     if (errorParam) {
+      const safeReason =
+        errorParam === "access_denied"
+          ? "Gmail permission request was cancelled."
+          : "Unable to connect Gmail. Please try again.";
+      console.info(
+        `[gmail.oauth] callback_status=error reason=${errorParam === "access_denied" ? "access_denied" : "provider_error"}`,
+      );
       const qs = new URLSearchParams({
         gmail: "error",
-        reason:
-          errorParam === "access_denied"
-            ? "Gmail permission request was cancelled."
-            : "Google declined the Gmail authorization request.",
+        reason: safeReason,
       });
       res.redirect(302, `${baseSettings}?${qs.toString()}`);
       return;
@@ -40,16 +44,14 @@ export function createGmailController(gmailService: GmailService) {
 
     try {
       await gmailService.handleCallback({ code, state });
+      console.info("[gmail.oauth] callback_status=success");
       res.redirect(302, `${baseSettings}?gmail=connected`);
     } catch (error) {
-      if (!(error instanceof AppError)) {
-        console.error(
-          "[gmail.oauth] callback error:",
-          error instanceof Error ? error.message : "Unknown error",
-        );
-      }
+      console.info(
+        `[gmail.oauth] callback_status=error reason=${error instanceof AppError ? error.code : "callback_failed"}`,
+      );
       const message =
-        error instanceof AppError ? error.message : "Could not complete Gmail connection.";
+        error instanceof AppError ? error.message : "Unable to connect Gmail. Please try again.";
       const qs = new URLSearchParams({ gmail: "error", reason: message });
       res.redirect(302, `${baseSettings}?${qs.toString()}`);
     }

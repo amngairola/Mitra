@@ -285,6 +285,11 @@ export function createInMemoryStores() {
         .sort((a, b) => b.uploadedAt.getTime() - a.uploadedAt.getTime());
       return sorted[0] ?? null;
     },
+    async listResumes(userId) {
+      return resumes
+        .filter((r) => r.userId === userId)
+        .sort((a, b) => b.uploadedAt.getTime() - a.uploadedAt.getTime());
+    },
     async saveResume(userId, input) {
       const resume: ResumeEntity = {
         id: id("res"),
@@ -295,6 +300,12 @@ export function createInMemoryStores() {
       };
       resumes.push(resume);
       return resume;
+    },
+    async deleteResume(userId, resumeId) {
+      const idx = resumes.findIndex((r) => r.id === resumeId && r.userId === userId);
+      if (idx === -1) return false;
+      resumes.splice(idx, 1);
+      return true;
     },
 
     async listMedia(userId) {

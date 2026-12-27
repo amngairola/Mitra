@@ -48,10 +48,11 @@ function getSharedGoogleOAuthClient(clientId: string): OAuth2Client {
  */
 export const defaultGoogleTokenVerifier: GoogleTokenVerifier = async (idToken: string) => {
   if (!env.GOOGLE_CLIENT_ID) {
+    console.error("[auth.google] GOOGLE_CLIENT_ID is not configured");
     throw new AppError(
       503,
       "GOOGLE_AUTH_NOT_CONFIGURED",
-      "Google Sign-In is not configured on this server (missing GOOGLE_CLIENT_ID)",
+      "Google Sign-In is currently unavailable. Please sign in with your email and password.",
     );
   }
 

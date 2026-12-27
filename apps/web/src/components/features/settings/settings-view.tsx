@@ -48,17 +48,17 @@ export function SettingsView() {
       setGmailBanner({
         variant: "info",
         title: "Gmail connected",
-        message: "Your Gmail account has been verified and saved with encrypted tokens.",
+        message: "Your Gmail account is connected.",
       });
       void gmailStatusQuery.refetch();
       router.replace("/settings");
     } else if (gmailState === "error") {
       setGmailBanner({
         variant: "destructive",
-        title: "Gmail connection failed",
+        title: "Connection failed",
         message:
           searchParams.get("reason") ||
-          "Could not complete Gmail authorization. Please try again.",
+          "Unable to connect Gmail. Please try again.",
       });
       router.replace("/settings");
     }
@@ -106,7 +106,7 @@ export function SettingsView() {
       const message =
         error instanceof ApiClientError
           ? error.message
-          : "Could not start Gmail OAuth authorization.";
+          : "Unable to connect Gmail. Please try again.";
       setGmailBanner({
         variant: "destructive",
         title: "Unable to connect Gmail",
@@ -122,7 +122,7 @@ export function SettingsView() {
         setGmailBanner({
           variant: "info",
           title: "Gmail disconnected",
-          message: "Stored Gmail OAuth credentials have been removed from ApplyFlow.",
+          message: "Your Gmail account has been disconnected.",
         });
         toast.success("Gmail disconnected.");
       },
@@ -136,7 +136,7 @@ export function SettingsView() {
     setIsLoggingOut(true);
     try {
       await logout();
-      toast.success("Signed out and invalidated refresh session.");
+      toast.success("You have been signed out.");
       router.replace("/login");
     } finally {
       setIsLoggingOut(false);
@@ -147,7 +147,7 @@ export function SettingsView() {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Manage your authenticated account, Gmail OAuth connection, and session security."
+        description="Manage your account, Gmail connection, and session."
       />
 
       {gmailBanner && (
@@ -219,8 +219,8 @@ export function SettingsView() {
                   Gmail Connection
                 </CardTitle>
                 <CardDescription>
-                  Separate OAuth consent with tokens encrypted at rest (AES-256-GCM). Tokens are
-                  never exposed to browser JavaScript.
+                  Connect your Gmail account to create email drafts and send approved application or
+                  referral emails.
                 </CardDescription>
               </div>
               <Badge variant={gmail?.connected ? "success" : "secondary"}>
@@ -229,40 +229,31 @@ export function SettingsView() {
                 ) : (
                   <Unplug className="h-3 w-3" />
                 )}
-                {gmail?.connected ? "Connected" : "Not Connected"}
+                {gmail?.connected ? "Connected" : "Not connected"}
               </Badge>
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="rounded-lg border border-border bg-[#111114] p-4 space-y-1.5 text-xs">
               <p className="text-muted-foreground">
-                Connected account:{" "}
+                Status:{" "}
                 <span className="text-zinc-200 font-medium">
-                  {gmail?.connected ? gmail.gmailEmail : "None"}
+                  {gmail?.connected ? "Connected" : "Not connected"}
                 </span>
               </p>
-              {gmail?.connectedAt && (
+              {gmail?.connected && gmail.gmailEmail && (
                 <p className="text-muted-foreground">
-                  Connected on:{" "}
-                  <span className="text-zinc-200">{formatShortDate(gmail.connectedAt)}</span>
+                  Connected account:{" "}
+                  <span className="text-zinc-200 font-medium">{gmail.gmailEmail}</span>
                 </p>
               )}
-              {gmail && gmail.missingEnvVars.length > 0 && (
+              {!gmail?.configured && !gmail?.connected && (
                 <p className="text-amber-300">
-                  Server Gmail OAuth is missing: {gmail.missingEnvVars.join(", ")}.
-                </p>
-              )}
-              {gmail?.configErrors && gmail.configErrors.length > 0 && (
-                <p className="text-red-300">{gmail.configErrors[0]}</p>
-              )}
-              {gmail?.redirectUri && (
-                <p className="text-muted-foreground break-all">
-                  Callback URI:{" "}
-                  <code className="text-zinc-300 font-mono text-[11px]">{gmail.redirectUri}</code>
+                  Gmail connection is currently unavailable. Please try again later.
                 </p>
               )}
               <p className="text-muted-foreground">
-                Sending and draft creation in the Email Composer require your explicit confirmation.
+                Emails are sent only after you review and approve them.
               </p>
             </div>
 
@@ -331,9 +322,7 @@ export function SettingsView() {
       <Card className="border-red-500/20">
         <CardHeader>
           <CardTitle>Session</CardTitle>
-          <CardDescription>
-            Sign out of ApplyFlow and invalidate your active refresh session cookie.
-          </CardDescription>
+          <CardDescription>Sign out of your account on this device.</CardDescription>
         </CardHeader>
         <CardContent>
           <Button variant="destructive" onClick={handleLogout} disabled={isLoggingOut}>

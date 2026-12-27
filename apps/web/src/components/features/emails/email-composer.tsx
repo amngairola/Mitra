@@ -198,7 +198,7 @@ export function EmailComposerView() {
       setDeliveryFeedback({
         variant: "success",
         title: "Draft saved to Gmail",
-        message: `Saved draft in ${result.gmailEmail} (Draft ID: ${result.draftId}).`,
+        message: `Draft saved in ${result.gmailEmail}.`,
       });
       toast.success("Draft saved to Gmail.");
     } catch (error) {
