@@ -297,7 +297,7 @@ describe("Privacy, Resume Replacement Lifecycle & AI Referral Outreach", () => {
         outreachLlmRunner: async ({ systemPrompt, userPrompt }) => {
           capturedSystemPrompt = systemPrompt;
           capturedUserPrompt = userPrompt;
-          if (userPrompt.includes("Channel: email")) {
+          if (userPrompt.includes("channel: email")) {
             return JSON.stringify({
               alternatives: [
                 {
@@ -386,9 +386,10 @@ describe("Privacy, Resume Replacement Lifecycle & AI Referral Outreach", () => {
       });
       expect(crossUser.status).toBe(404);
 
-      // Email generation
+      // Email generation (referral)
       const emailRes = await request(app).post("/api/outreach/generate").set(alice.auth).send({
         channel: "email",
+        purpose: "referral",
         mode: "project_focused",
         contactId: contactRes.body.referral.id,
         jobId: jobRes.body.job.id,
@@ -403,7 +404,7 @@ describe("Privacy, Resume Replacement Lifecycle & AI Referral Outreach", () => {
       }
       expect(capturedUserPrompt).toContain("Highlight Collabb");
       expect(capturedUserPrompt).toContain("Collabb");
-      expect(capturedSystemPrompt).toContain("NEVER invent experience");
+      expect(capturedSystemPrompt).toContain("Never fabricate skills");
       expect(sendCalled).toBe(false);
 
       // LinkedIn generation
@@ -485,6 +486,240 @@ describe("Privacy, Resume Replacement Lifecycle & AI Referral Outreach", () => {
           "linkedin",
         ),
       ).toThrow();
+
+      // Validator rejects generic filler, invented URLs, and unsupported skill claims
+      expect(() =>
+        validateOutreachAlternatives(
+          [
+            {
+              style: "concise",
+              subject: "Application for SDE",
+              body: "Hi team, I am passionate about technology and I am a hardworking individual. Please find my resume attached for your consideration. I would love to discuss this opportunity with your engineering team soon. Best, Alex",
+            },
+            {
+              style: "startup",
+              subject: "Quick note",
+              body: "Hi team, check my fake portfolio at https://invented.example/fake because I have experience with Kubernetes and Rust building distributed microservices for global teams over the last five years. Best, Alex",
+            },
+          ],
+          "email",
+          {
+            allowedUrls: ["https://real.example/resume"],
+            verifiedCorpusText: "react node.js postgresql typescript",
+          },
+        ),
+      ).toThrow();
+    });
+
+    it("supports startup cold email, direct application, founder outreach, follow-up, intelligent project/link ranking, and sparse-profile hints", async () => {
+      const seenPrompts: string[] = [];
+      const app = createApp({
+        authRepository: stores.authRepository,
+        profileRepository: stores.profileRepository,
+        jobsRepository: stores.jobsRepository,
+        referralsRepository: stores.referralsRepository,
+        gmailRepository: stores.gmailRepository,
+        outreachLlmRunner: async ({ userPrompt }) => {
+          seenPrompts.push(userPrompt);
+          if (userPrompt.includes("channel: linkedin")) {
+            return JSON.stringify({
+              alternatives: [
+                {
+                  style: "concise",
+                  label: "Concise & Direct",
+                  subject: null,
+                  body: "Hi Maya, noticed Acme is hiring a Backend Engineer. I build Node.js and PostgreSQL APIs and would appreciate connecting to learn more about the team.",
+                },
+                {
+                  style: "project_focused",
+                  label: "Project & Experience Focused",
+                  subject: null,
+                  body: "Hi Maya, saw the Backend role at Acme. I built a real-time editor API using Node.js, Socket.IO, and Redis. Would love to connect!",
+                },
+              ],
+            });
+          }
+          return JSON.stringify({
+            alternatives: [
+              {
+                style: "concise",
+                label: "Concise & Direct",
+                subject: "Backend Engineer — Acme",
+                body: "Hi Maya, saw Acme is hiring a Backend Engineer. I build APIs with Node.js, Express, and PostgreSQL, including real-time state handling and auth flows in production apps. My code and resume are at https://github.com/u/dev and https://resume.example/me. Open to a quick 10-minute chat this week? Best, Dev",
+              },
+              {
+                style: "technical",
+                label: "Technical & Project-Focused",
+                subject: "API & PostgreSQL work for Acme",
+                body: "Hi Maya, I noticed Acme's Backend Engineer role emphasizes APIs and PostgreSQL. On Collabb, I designed the Socket.IO, Redis, and Node.js backend, focusing on low-latency state sync and safe auth boundaries. Happy to share a walkthrough at https://walk.example/demo if useful. Would love to connect. Best, Dev",
+              },
+              {
+                style: "startup",
+                label: "Startup-Focused",
+                subject: "Shipping backend systems for Acme",
+                body: "Hi Maya, I work best owning features end-to-end in small teams. Recently I shipped both API architecture and deployment for Collabb and handled DSA fundamentals on https://leetcode.com/u/dev. If Acme wants a builder who can ship quickly and keep APIs reliable, I'd love to talk. Best, Dev",
+              },
+            ],
+          });
+        },
+        tokenConfig: TOKEN_CONFIG,
+      });
+
+      // Sparse user first — should return honest missingProfileHints
+      const sparseApp = createApp({
+        authRepository: stores.authRepository,
+        profileRepository: stores.profileRepository,
+        jobsRepository: stores.jobsRepository,
+        referralsRepository: stores.referralsRepository,
+        gmailRepository: stores.gmailRepository,
+        outreachLlmRunner: async () =>
+          JSON.stringify({
+            alternatives: [
+              {
+                style: "concise",
+                label: "Concise & Direct",
+                subject: "Backend Engineer inquiry — Acme",
+                body: "Hi team, I saw the Backend Engineer opening at Acme and wanted to introduce myself briefly. I am reaching out to learn more about what the engineering team is currently prioritizing and whether my profile would be a fit to discuss. Happy to share more background if helpful. Thanks for your time. Best, Sparse",
+              },
+              {
+                style: "startup",
+                label: "Startup-Focused",
+                subject: "Interested in Backend Engineer at Acme",
+                body: "Hi Acme team, I noticed your Backend Engineer role and wanted to connect directly. I appreciate teams that ship quickly and care about practical engineering fundamentals. If you are open to a brief conversation about the role and how your team works, I would be glad to share my details. Best, Sparse",
+              },
+            ],
+          }),
+        tokenConfig: TOKEN_CONFIG,
+      });
+      const sparse = await registerAndAuth(sparseApp, "sparse@example.com", "Sparse");
+      const sparseRes = await request(sparseApp).post("/api/outreach/generate").set(sparse.auth).send({
+        channel: "email",
+        purpose: "job_application",
+        companyName: "Acme",
+        roleTitle: "Backend Engineer",
+      });
+      expect(sparseRes.status).toBe(200);
+      expect(sparseRes.body.contextSummary.missingProfileHints.length).toBeGreaterThan(0);
+
+      // Rich user with links, projects, preferences
+      const rich = await registerAndAuth(app, "dev@example.com", "Dev");
+      await request(app).put("/api/profile").set(rich.auth).send({
+        summary: "Full-stack & backend engineer focused on Node.js, PostgreSQL, and AI tools.",
+        preferredRoles: ["Backend Engineer", "Full-Stack Engineer"],
+        location: "Remote",
+        availability: "Immediate",
+      });
+      await request(app).post("/api/profile/skills").set(rich.auth).send({ name: "Node.js" });
+      await request(app).post("/api/profile/skills").set(rich.auth).send({ name: "PostgreSQL" });
+      await request(app).post("/api/profile/projects").set(rich.auth).send({
+        name: "Collabb",
+        description: "Real-time backend with Socket.IO, Redis, and Node.js APIs.",
+        technologies: ["Node.js", "Socket.IO", "Redis"],
+        projectUrl: "https://collabb.example/",
+        githubUrl: "https://github.com/u/collabb",
+      });
+      await request(app).post("/api/profile/projects").set(rich.auth).send({
+        name: "CssPalette",
+        description: "Simple color palette generator UI.",
+        technologies: ["HTML", "CSS"],
+      });
+      await request(app).post("/api/profile/projects").set(rich.auth).send({
+        name: "ThirdApp",
+        description: "Static notes site.",
+        technologies: ["Markdown"],
+      });
+      await request(app).post("/api/profile/links").set(rich.auth).send({
+        label: "Resume & Work",
+        url: "https://resume.example/me",
+        category: "RESUME",
+        isActive: true,
+      });
+      await request(app).post("/api/profile/links").set(rich.auth).send({
+        label: "GitHub",
+        url: "https://github.com/u/dev",
+        category: "GITHUB",
+        isActive: true,
+      });
+      await request(app).post("/api/profile/links").set(rich.auth).send({
+        label: "LeetCode",
+        url: "https://leetcode.com/u/dev",
+        category: "LEETCODE",
+        isActive: true,
+      });
+      await request(app).post("/api/profile/links").set(rich.auth).send({
+        label: "Walkthrough",
+        url: "https://walk.example/demo",
+        category: "WALKTHROUGH_VIDEO",
+        isActive: true,
+      });
+      await request(app).post("/api/profile/links").set(rich.auth).send({
+        label: "Inactive Link",
+        url: "https://inactive.example/",
+        category: "PORTFOLIO",
+        isActive: false,
+      });
+
+      const job = await request(app).post("/api/jobs").set(rich.auth).send({
+        company: "Acme",
+        role: "Backend Engineer",
+        description: "We need Node.js REST APIs, PostgreSQL, and strong DSA problem solving.",
+        sourceType: "MANUAL",
+        status: "SAVED",
+      });
+
+      // 1. Startup cold email (selects max 2 projects, prioritizes Collabb, includes Resume + GitHub + LeetCode, excludes inactive)
+      const startupRes = await request(app).post("/api/outreach/generate").set(rich.auth).send({
+        channel: "email",
+        purpose: "startup_cold_email",
+        jobId: job.body.job.id,
+        recipientName: "Maya",
+      });
+      expect(startupRes.status).toBe(200);
+      expect(startupRes.body.contextSummary.usedProjects).toHaveLength(2);
+      expect(startupRes.body.contextSummary.usedProjects[0]).toBe("Collabb");
+      const linkUrls = startupRes.body.contextSummary.selectedLinks.map((l: { url: string }) => l.url);
+      expect(linkUrls).toContain("https://resume.example/me");
+      expect(linkUrls).toContain("https://leetcode.com/u/dev");
+      expect(linkUrls).not.toContain("https://inactive.example/");
+      expect(
+        startupRes.body.contextSummary.relevanceMap.some(
+          (r: { requirement: string; evidence: string | null }) =>
+            r.requirement === "Node.js" && r.evidence !== null,
+        ),
+      ).toBe(true);
+
+      // 2. Founder outreach
+      const founderRes = await request(app).post("/api/outreach/generate").set(rich.auth).send({
+        channel: "email",
+        purpose: "founder_outreach",
+        jobId: job.body.job.id,
+      });
+      expect(founderRes.status).toBe(200);
+      expect(founderRes.body.purpose).toBe("founder_outreach");
+
+      // 3. Follow-up after application
+      const followUpRes = await request(app).post("/api/outreach/generate").set(rich.auth).send({
+        channel: "email",
+        purpose: "follow_up_application",
+        jobId: job.body.job.id,
+      });
+      expect(followUpRes.status).toBe(200);
+      expect(followUpRes.body.purpose).toBe("follow_up_application");
+
+      // 4. LinkedIn connection request
+      const liConnRes = await request(app).post("/api/outreach/generate").set(rich.auth).send({
+        channel: "linkedin",
+        mode: "connection",
+        companyName: "Acme",
+        roleTitle: "Backend Engineer",
+      });
+      expect(liConnRes.status).toBe(200);
+      expect(liConnRes.body.mode).toBe("connection");
+      expect(liConnRes.body.alternatives.every((a: { subject: string | null }) => a.subject === null)).toBe(true);
+
+      expect(seenPrompts.some((p) => p.includes("OUTREACH PURPOSE: startup_cold_email"))).toBe(true);
+      expect(seenPrompts.some((p) => p.includes("OUTREACH PURPOSE: founder_outreach"))).toBe(true);
+      expect(seenPrompts.some((p) => p.includes("OUTREACH PURPOSE: follow_up_application"))).toBe(true);
     });
   });
 });

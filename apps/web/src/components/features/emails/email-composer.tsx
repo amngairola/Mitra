@@ -1,17 +1,24 @@
 "use client";
 
+import type {
+  GenerateOutreachResponse,
+  OutreachAlternativeDTO,
+  OutreachPurpose,
+} from "@applyflow/shared";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
   AlertCircle,
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   FileEdit,
   Link2,
   Loader2,
   Mail,
   RefreshCw,
   Send,
+  Sparkles,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -47,14 +54,25 @@ import {
   useSendGmailEmail,
 } from "@/hooks/use-gmail";
 import { useJobs } from "@/hooks/use-jobs";
+import { useGenerateOutreach } from "@/hooks/use-outreach";
 import { useProfile } from "@/hooks/use-profile";
 import { ApiClientError } from "@/lib/api-client";
 import { buildApplicationEmailTemplate } from "@/lib/email-templates";
 import { formatRelativeDate } from "@/lib/format";
 import { emailComposerSchema, type EmailComposerFormValues } from "@/lib/schemas/email.schema";
+import { getSafeExternalUrl } from "@/lib/utils";
 import type { EmailTone } from "@/types";
 
 const COMPOSER_DRAFT_STORAGE_KEY = "applyflow_composer_draft";
+
+const PURPOSE_OPTIONS: ReadonlyArray<{ value: OutreachPurpose; label: string }> = [
+  { value: "startup_cold_email", label: "Startup cold outreach" },
+  { value: "job_application", label: "Direct job application" },
+  { value: "recruiter_outreach", label: "Recruiter outreach" },
+  { value: "founder_outreach", label: "Founder outreach" },
+  { value: "follow_up_application", label: "Follow-up after application" },
+  { value: "follow_up_assessment", label: "Follow-up after assessment" },
+];
 
 function createIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -73,9 +91,19 @@ export function EmailComposerView() {
   const gmailStatusQuery = useGmailStatus();
   const createGmailDraft = useCreateGmailDraft();
   const sendGmailEmail = useSendGmailEmail();
+  const generateOutreach = useGenerateOutreach();
   const { copiedKey, copy } = useCopyToClipboard();
 
   const [selectedJobId, setSelectedJobId] = useState<string>(jobIdFromQuery ?? "");
+  const [purpose, setPurpose] = useState<OutreachPurpose>("startup_cold_email");
+  const [companyOverride, setCompanyOverride] = useState("");
+  const [roleOverride, setRoleOverride] = useState("");
+  const [recipientName, setRecipientName] = useState("");
+  const [customInstruction, setCustomInstruction] = useState("");
+  const [generatedMeta, setGeneratedMeta] = useState<GenerateOutreachResponse["contextSummary"] | null>(null);
+  const [alternatives, setAlternatives] = useState<OutreachAlternativeDTO[]>([]);
+  const [selectedAltId, setSelectedAltId] = useState<string | null>(null);
+  const [aiFeedback, setAiFeedback] = useState<string | null>(null);
   const [approvalOpen, setApprovalOpen] = useState(false);
   const [pendingSendValues, setPendingSendValues] = useState<EmailComposerFormValues | null>(null);
   const [deliveryFeedback, setDeliveryFeedback] = useState<{
@@ -148,39 +176,67 @@ export function EmailComposerView() {
 
   useEffect(() => {
     if (!selectedJob) return;
-    const generated = buildApplicationEmailTemplate({
-      tone,
-      company: selectedJob.company,
-      jobTitle: selectedJob.role,
-      candidateName,
-    });
-    setValue("subject", generated.subject, { shouldValidate: true });
-    setValue("body", generated.body, { shouldValidate: true });
-  }, [selectedJob, tone, candidateName, setValue]);
+    setCompanyOverride(selectedJob.company);
+    setRoleOverride(selectedJob.role);
+  }, [selectedJob]);
 
   const handleToneChange = (nextTone: EmailTone) => {
     setValue("tone", nextTone);
-    if (!selectedJob && !currentSubject && !currentBody) return;
-    const regenerated = buildApplicationEmailTemplate({
-      tone: nextTone,
-      company: selectedJob?.company ?? "your target company",
-      jobTitle: selectedJob?.role ?? "the open role",
-      candidateName,
-    });
-    setValue("subject", regenerated.subject, { shouldValidate: true });
-    setValue("body", regenerated.body, { shouldValidate: true });
   };
 
-  const handleRegenerate = () => {
+  const handleLoadTemplate = () => {
     const regenerated = buildApplicationEmailTemplate({
       tone,
-      company: selectedJob?.company ?? "your target company",
-      jobTitle: selectedJob?.role ?? "the open role",
+      company: companyOverride.trim() || selectedJob?.company || "your target company",
+      jobTitle: roleOverride.trim() || selectedJob?.role || "the open role",
       candidateName,
     });
     setValue("subject", regenerated.subject, { shouldValidate: true });
     setValue("body", regenerated.body, { shouldValidate: true });
     toast.info(`Loaded ${tone} starter template.`);
+  };
+
+  const handleGenerate = async () => {
+    const targetCompany = (companyOverride.trim() || selectedJob?.company || "").trim();
+    if (!selectedJob && !targetCompany) {
+      setAiFeedback("Select a saved job or enter a target company name before generating.");
+      return;
+    }
+    setAiFeedback(null);
+    try {
+      const result = await generateOutreach.mutateAsync({
+        channel: "email",
+        purpose,
+        jobId: selectedJob?.id ?? null,
+        companyName: targetCompany || undefined,
+        roleTitle: roleOverride.trim() || selectedJob?.role || undefined,
+        recipientName: recipientName.trim() || undefined,
+        customInstruction: customInstruction.trim() || undefined,
+      });
+
+      setAlternatives(result.alternatives);
+      setGeneratedMeta(result.contextSummary);
+      const first = result.alternatives[0];
+      if (first) {
+        setSelectedAltId(first.id);
+        setValue("subject", first.subject ?? "", { shouldValidate: true });
+        setValue("body", first.body, { shouldValidate: true });
+      }
+      toast.success(`Generated ${result.alternatives.length} personalized email alternatives.`);
+    } catch (error) {
+      const message =
+        error instanceof ApiClientError
+          ? error.message
+          : "Unable to generate personalized emails right now. You can still edit manually or use a starter template.";
+      setAiFeedback(message);
+      toast.error(message);
+    }
+  };
+
+  const selectAlternative = (alt: OutreachAlternativeDTO) => {
+    setSelectedAltId(alt.id);
+    setValue("subject", alt.subject ?? "", { shouldValidate: true });
+    setValue("body", alt.body, { shouldValidate: true });
   };
 
   const onSaveGmailDraft = handleSubmit(async (values) => {
@@ -263,12 +319,13 @@ export function EmailComposerView() {
   };
 
   const gmailLogs = gmailLogsQuery.data ?? [];
+  const isGenerating = generateOutreach.isPending;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Email Composer"
-        description="Compose application emails, save drafts to Gmail, and send approved emails from your connected Gmail account."
+        description="Generate personalized startup, founder, or application emails grounded in your Career Profile, then review and send via Gmail."
       />
 
       {gmailStatusQuery.isLoading ? (
@@ -345,18 +402,57 @@ export function EmailComposerView() {
               <div>
                 <CardTitle>Compose Message</CardTitle>
                 <CardDescription>
-                  Select a saved role to populate a starter template, edit freely, then save to
-                  Gmail or send with approval.
+                  Select an outreach type and job, generate 3 tailored styles, edit freely, and
+                  approve before sending.
                 </CardDescription>
               </div>
-              <Button type="button" variant="outline" size="sm" onClick={handleRegenerate}>
-                <RefreshCw className="h-3.5 w-3.5 text-primary" />
-                Load Template
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={handleLoadTemplate}>
+                  Template
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void handleGenerate()}
+                  disabled={isGenerating}
+                >
+                  {isGenerating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : alternatives.length > 0 ? (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  {alternatives.length > 0 ? "Regenerate" : "Generate Alternatives"}
+                </Button>
+              </div>
             </div>
           </CardHeader>
           <CardContent className="space-y-5">
+            {aiFeedback && (
+              <Alert className="border-amber-500/35 bg-amber-500/10 text-amber-100">
+                <AlertCircle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+                <AlertDescription>{aiFeedback}</AlertDescription>
+              </Alert>
+            )}
+
             <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label>Outreach type</Label>
+                <Select value={purpose} onValueChange={(v) => setPurpose(v as OutreachPurpose)}>
+                  <SelectTrigger aria-label="Outreach type">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PURPOSE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
               <div className="space-y-1.5">
                 <Label>Linked job (optional)</Label>
                 <Select
@@ -376,21 +472,162 @@ export function EmailComposerView() {
                   </SelectContent>
                 </Select>
               </div>
+            </div>
 
+            <div className="grid gap-4 sm:grid-cols-3">
               <div className="space-y-1.5">
-                <Label htmlFor="composer-recipient">Recipient email *</Label>
+                <Label htmlFor="composer-company">Target company</Label>
                 <Input
-                  id="composer-recipient"
-                  type="email"
-                  placeholder="hiring@company.com"
-                  {...register("recipientEmail")}
+                  id="composer-company"
+                  value={companyOverride}
+                  onChange={(e) => setCompanyOverride(e.target.value)}
+                  placeholder="e.g., Linear"
                 />
-                <FormFieldError message={errors.recipientEmail?.message} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="composer-role">Role</Label>
+                <Input
+                  id="composer-role"
+                  value={roleOverride}
+                  onChange={(e) => setRoleOverride(e.target.value)}
+                  placeholder="e.g., Full-Stack Engineer"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="composer-recipient-name">Recipient name</Label>
+                <Input
+                  id="composer-recipient-name"
+                  value={recipientName}
+                  onChange={(e) => setRecipientName(e.target.value)}
+                  placeholder="Optional"
+                />
               </div>
             </div>
 
+            <div className="space-y-1.5">
+              <Label htmlFor="composer-instruction">Custom focus (optional)</Label>
+              <Input
+                id="composer-instruction"
+                value={customInstruction}
+                onChange={(e) => setCustomInstruction(e.target.value)}
+                placeholder="e.g., Focus on backend API work and product ownership"
+                maxLength={500}
+              />
+            </div>
+
+            {alternatives.length > 0 && (
+              <div className="space-y-2.5">
+                <Label>Generated alternatives</Label>
+                <div className="grid gap-3 md:grid-cols-3">
+                  {alternatives.map((alt) => (
+                    <button
+                      key={alt.id}
+                      type="button"
+                      onClick={() => selectAlternative(alt)}
+                      className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                        selectedAltId === alt.id
+                          ? "border-primary bg-primary/10"
+                          : "border-border bg-[#111114] hover:border-zinc-600"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-xs font-semibold text-foreground">{alt.label}</span>
+                        <Badge variant="secondary" className="text-[10px] py-0 tabular-nums">
+                          {alt.wordCount}w
+                        </Badge>
+                      </div>
+                      {alt.subject && (
+                        <p className="truncate text-[11px] font-medium text-zinc-300 mb-1">
+                          {alt.subject}
+                        </p>
+                      )}
+                      <p className="line-clamp-3 text-[11px] text-muted-foreground leading-relaxed">
+                        {alt.body}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {generatedMeta && (
+              <div className="rounded-lg border border-border bg-[#111114] p-4 space-y-3 text-xs">
+                {generatedMeta.usedProjects.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-muted-foreground">Projects used:</span>
+                    {generatedMeta.usedProjects.map((name) => (
+                      <Badge key={name} variant="secondary" className="text-[10px]">
+                        {name}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+
+                {generatedMeta.selectedLinks.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="text-muted-foreground">Selected links:</span>
+                    <div className="flex flex-wrap gap-2">
+                      {generatedMeta.selectedLinks.map((lnk) => {
+                        const safe = getSafeExternalUrl(lnk.url);
+                        return safe ? (
+                          <a
+                            key={lnk.url}
+                            href={safe}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-primary hover:underline"
+                          >
+                            {lnk.label}
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : null;
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {generatedMeta.relevanceMap.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="text-muted-foreground">Requirement matching:</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {generatedMeta.relevanceMap.map((item) => (
+                        <Badge
+                          key={item.requirement}
+                          variant={item.evidence ? "success" : "outline"}
+                          className="text-[10px]"
+                        >
+                          {item.requirement}
+                          {item.evidence ? ` → ${item.evidence}` : " (not in profile)"}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {generatedMeta.missingProfileHints.length > 0 && (
+                  <div className="space-y-0.5 border-t border-border/70 pt-2 text-[11px] text-zinc-400">
+                    <p className="font-medium text-zinc-300">To make drafts stronger:</p>
+                    {generatedMeta.missingProfileHints.slice(0, 2).map((hint) => (
+                      <p key={hint}>• {hint}</p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="composer-recipient">Recipient email *</Label>
+              <Input
+                id="composer-recipient"
+                type="email"
+                placeholder="hiring@company.com"
+                {...register("recipientEmail")}
+              />
+              <FormFieldError message={errors.recipientEmail?.message} />
+            </div>
+
             <div className="space-y-2">
-              <Label>Writing style</Label>
+              <Label>Template tone</Label>
               <ToneSelector value={tone} onChange={handleToneChange} />
             </div>
 
@@ -398,7 +635,7 @@ export function EmailComposerView() {
               <Label htmlFor="composer-subject">Subject *</Label>
               <Input
                 id="composer-subject"
-                placeholder="Application for Software Engineer"
+                placeholder="e.g., Building full-stack systems — Role at Company"
                 {...register("subject")}
               />
               <FormFieldError message={errors.subject?.message} />
@@ -425,7 +662,7 @@ export function EmailComposerView() {
               <Textarea
                 id="composer-body"
                 rows={11}
-                placeholder="Write your email message here…"
+                placeholder="Generate personalized alternatives or write your email here…"
                 className="font-mono text-[13px] leading-relaxed"
                 {...register("body")}
               />
@@ -434,7 +671,8 @@ export function EmailComposerView() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
               <p className="text-xs text-muted-foreground">
-                Explicit confirmation is required before sending through Gmail.
+                Explicit confirmation is required before sending. Links are used instead of
+                automatic resume attachments.
               </p>
               <div className="flex flex-wrap items-center gap-2.5">
                 <Button

@@ -25,11 +25,73 @@ export const idParamSchema = z.object({
 export const profileMediaTypeSchema = z.enum(["INTRO_VIDEO", "PROJECT_VIDEO"]);
 export type ProfileMediaType = z.infer<typeof profileMediaTypeSchema>;
 
+export const PROFESSIONAL_LINK_CATEGORIES = [
+  "RESUME",
+  "PORTFOLIO",
+  "GITHUB",
+  "LINKEDIN",
+  "LEETCODE",
+  "CODEFORCES",
+  "GEEKSFORGEEKS",
+  "WEBSITE",
+  "INTRO_VIDEO",
+  "WALKTHROUGH_VIDEO",
+  "CUSTOM",
+] as const;
+
+export const professionalLinkCategorySchema = z.enum(PROFESSIONAL_LINK_CATEGORIES);
+export type ProfessionalLinkCategory = z.infer<typeof professionalLinkCategorySchema>;
+
 export const updateProfileSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   summary: z.string().trim().max(4000),
+  preferredRoles: z.array(z.string().trim().min(1).max(80)).max(10).optional(),
+  location: z.string().trim().max(160).nullable().optional(),
+  availability: z.string().trim().max(160).nullable().optional(),
 });
 export type UpdateProfileRequest = z.infer<typeof updateProfileSchema>;
+
+const safeHttpUrlSchema = z
+  .string()
+  .trim()
+  .url("Enter a valid URL starting with http:// or https://")
+  .refine((value) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }, "URL must use http:// or https://");
+
+export const createProfessionalLinkSchema = z.object({
+  label: z.string().trim().min(1, "Label is required").max(80),
+  url: safeHttpUrlSchema.refine((v) => v.length <= 1000, "URL must be at most 1000 characters"),
+  description: z.string().trim().max(300).nullable().optional(),
+  category: professionalLinkCategorySchema.default("CUSTOM"),
+  isActive: z.boolean().default(true),
+  sortOrder: z.number().int().min(0).max(1000).optional(),
+});
+export type CreateProfessionalLinkRequest = z.infer<typeof createProfessionalLinkSchema>;
+
+export const updateProfessionalLinkSchema = z
+  .object({
+    label: z.string().trim().min(1, "Label is required").max(80).optional(),
+    url: safeHttpUrlSchema
+      .refine((v) => v.length <= 1000, "URL must be at most 1000 characters")
+      .optional(),
+    description: z.string().trim().max(300).nullable().optional(),
+    category: professionalLinkCategorySchema.optional(),
+    isActive: z.boolean().optional(),
+    sortOrder: z.number().int().min(0).max(1000).optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, "Provide at least one field to update");
+export type UpdateProfessionalLinkRequest = z.infer<typeof updateProfessionalLinkSchema>;
+
+export const reorderProfessionalLinksSchema = z.object({
+  orderedIds: z.array(z.string().trim().min(1).max(128)).min(1).max(100),
+});
+export type ReorderProfessionalLinksRequest = z.infer<typeof reorderProfessionalLinksSchema>;
 
 export const createSkillSchema = z.object({
   name: z.string().trim().min(1, "Skill name is required").max(80),
@@ -157,6 +219,19 @@ export interface ProfileMediaDTO {
   mediaUrl: string;
 }
 
+export interface ProfessionalLinkDTO {
+  id: string;
+  userId: string;
+  label: string;
+  url: string;
+  description: string | null;
+  category: ProfessionalLinkCategory;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface CareerProfileResponse {
   user: {
     id: string;
@@ -168,6 +243,9 @@ export interface CareerProfileResponse {
     id: string;
     userId: string;
     summary: string;
+    preferredRoles: string[];
+    location: string | null;
+    availability: string | null;
     createdAt: string;
     updatedAt: string;
   } | null;
@@ -177,4 +255,5 @@ export interface CareerProfileResponse {
   experience: ExperienceDTO[];
   resume: ResumeDTO | null;
   media: ProfileMediaDTO[];
+  links: ProfessionalLinkDTO[];
 }

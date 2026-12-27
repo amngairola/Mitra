@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { ProfessionalLinksCard } from "@/components/features/profile/professional-links-card";
 import { ProfileReview } from "@/components/features/profile/profile-review";
 import { ErrorState } from "@/components/shared/error-state";
 import { FileDropzone } from "@/components/shared/file-dropzone";
@@ -122,6 +123,9 @@ export function ProfileView() {
   // Personal Information Edit Mode
   const [isEditingPersonal, setIsEditingPersonal] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
+  const [preferredRolesDraft, setPreferredRolesDraft] = useState("");
+  const [locationDraft, setLocationDraft] = useState("");
+  const [availabilityDraft, setAvailabilityDraft] = useState("");
 
   // Professional Summary Edit Mode
   const [isEditingSummary, setIsEditingSummary] = useState(false);
@@ -206,6 +210,9 @@ export function ProfileView() {
     if (!profileQuery.data) return;
     if (!isEditingPersonal) {
       setNameDraft(profileQuery.data.user.name);
+      setPreferredRolesDraft((profileQuery.data.profile?.preferredRoles ?? []).join(", "));
+      setLocationDraft(profileQuery.data.profile?.location ?? "");
+      setAvailabilityDraft(profileQuery.data.profile?.availability ?? "");
     }
     if (!isEditingSummary) {
       setSummaryDraft(profileQuery.data.profile?.summary ?? "");
@@ -217,8 +224,21 @@ export function ProfileView() {
 
   const data = profileQuery.data;
 
+  const parsePreferredRoles = (raw: string) =>
+    raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 10);
+
   const isPersonalDirty = Boolean(
-    data && isEditingPersonal && nameDraft.trim() !== data.user.name.trim(),
+    data &&
+      isEditingPersonal &&
+      (nameDraft.trim() !== data.user.name.trim() ||
+        parsePreferredRoles(preferredRolesDraft).join(",") !==
+          (data.profile?.preferredRoles ?? []).join(",") ||
+        locationDraft.trim() !== (data.profile?.location ?? "") ||
+        availabilityDraft.trim() !== (data.profile?.availability ?? "")),
   );
   const isSummaryDirty = Boolean(
     data && isEditingSummary && summaryDraft !== (data.profile?.summary ?? ""),
@@ -386,6 +406,9 @@ export function ProfileView() {
       await updateProfile.mutateAsync({
         name: nameDraft.trim(),
         summary: data.profile?.summary ?? "",
+        preferredRoles: parsePreferredRoles(preferredRolesDraft),
+        location: locationDraft.trim() || null,
+        availability: availabilityDraft.trim() || null,
       });
       setIsEditingPersonal(false);
       toast.success("Personal information updated.");
@@ -789,6 +812,9 @@ export function ProfileView() {
                   size="sm"
                   onClick={() => {
                     setNameDraft(data.user.name);
+                    setPreferredRolesDraft((data.profile?.preferredRoles ?? []).join(", "));
+                    setLocationDraft(data.profile?.location ?? "");
+                    setAvailabilityDraft(data.profile?.availability ?? "");
                     setIsEditingPersonal(true);
                   }}
                 >
@@ -813,6 +839,33 @@ export function ProfileView() {
                       <Label htmlFor="prof-email">Email</Label>
                       <Input id="prof-email" value={data.user.email} readOnly disabled />
                     </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="prof-location">Location / relocation preference</Label>
+                      <Input
+                        id="prof-location"
+                        value={locationDraft}
+                        onChange={(e) => setLocationDraft(e.target.value)}
+                        placeholder="e.g., Bengaluru / Remote"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="prof-availability">Availability / joining timeline</Label>
+                      <Input
+                        id="prof-availability"
+                        value={availabilityDraft}
+                        onChange={(e) => setAvailabilityDraft(e.target.value)}
+                        placeholder="e.g., Immediate / 2 weeks notice"
+                      />
+                    </div>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label htmlFor="prof-roles">Preferred roles (comma-separated)</Label>
+                      <Input
+                        id="prof-roles"
+                        value={preferredRolesDraft}
+                        onChange={(e) => setPreferredRolesDraft(e.target.value)}
+                        placeholder="e.g., Full-Stack Engineer, Backend Engineer, SDE"
+                      />
+                    </div>
                   </div>
                   <div className="flex justify-end gap-2">
                     <Button
@@ -822,6 +875,9 @@ export function ProfileView() {
                       disabled={updateProfile.isPending}
                       onClick={() => {
                         setNameDraft(data.user.name);
+                        setPreferredRolesDraft((data.profile?.preferredRoles ?? []).join(", "));
+                        setLocationDraft(data.profile?.location ?? "");
+                        setAvailabilityDraft(data.profile?.availability ?? "");
                         setIsEditingPersonal(false);
                       }}
                     >
@@ -851,6 +907,26 @@ export function ProfileView() {
                   <div>
                     <p className="text-xs text-muted-foreground">Email</p>
                     <p className="mt-0.5 text-sm font-medium text-foreground">{data.user.email}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Location</p>
+                    <p className="mt-0.5 text-sm text-foreground">
+                      {data.profile?.location || "Not specified"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Availability</p>
+                    <p className="mt-0.5 text-sm text-foreground">
+                      {data.profile?.availability || "Not specified"}
+                    </p>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <p className="text-xs text-muted-foreground">Preferred roles</p>
+                    <p className="mt-0.5 text-sm text-foreground">
+                      {data.profile?.preferredRoles && data.profile.preferredRoles.length > 0
+                        ? data.profile.preferredRoles.join(", ")
+                        : "Not specified"}
+                    </p>
                   </div>
                 </div>
               )}
@@ -1740,6 +1816,9 @@ export function ProfileView() {
               )}
             </CardContent>
           </Card>
+
+          {/* Professional Links */}
+          <ProfessionalLinksCard links={data.links} />
 
           {/* Video Links */}
           <Card>

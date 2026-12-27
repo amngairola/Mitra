@@ -2,22 +2,26 @@ import type {
   CareerProfileResponse,
   CreateEducationRequest,
   CreateExperienceRequest,
+  CreateProfessionalLinkRequest,
   CreateProfileMediaRequest,
   CreateProjectRequest,
   EducationDTO,
   ExperienceDTO,
+  ProfessionalLinkDTO,
   ProfileMediaDTO,
   ProjectDTO,
   ResumeDTO,
   SkillDTO,
   UpdateEducationRequest,
   UpdateExperienceRequest,
+  UpdateProfessionalLinkRequest,
   UpdateProfileRequest,
   UpdateProjectRequest,
 } from "@applyflow/shared";
 import type {
   EducationEntity,
   ExperienceEntity,
+  ProfessionalLinkEntity,
   ProfileMediaEntity,
   ProfileRepository,
   ProjectEntity,
@@ -103,6 +107,21 @@ function toMediaDTO(entity: ProfileMediaEntity): ProfileMediaDTO {
   };
 }
 
+function toLinkDTO(entity: ProfessionalLinkEntity): ProfessionalLinkDTO {
+  return {
+    id: entity.id,
+    userId: entity.userId,
+    label: entity.label,
+    url: entity.url,
+    description: entity.description,
+    category: entity.category,
+    isActive: entity.isActive,
+    sortOrder: entity.sortOrder,
+    createdAt: entity.createdAt.toISOString(),
+    updatedAt: entity.updatedAt.toISOString(),
+  };
+}
+
 export class ProfileService {
   constructor(
     private readonly repo: ProfileRepository,
@@ -127,6 +146,9 @@ export class ProfileService {
             id: data.profile.id,
             userId: data.profile.userId,
             summary: data.profile.summary,
+            preferredRoles: data.profile.preferredRoles,
+            location: data.profile.location,
+            availability: data.profile.availability,
             createdAt: data.profile.createdAt.toISOString(),
             updatedAt: data.profile.updatedAt.toISOString(),
           }
@@ -137,11 +159,16 @@ export class ProfileService {
       experience: data.experience.map(toExperienceDTO),
       resume: data.resume ? toResumeDTO(data.resume) : null,
       media: data.media.map(toMediaDTO),
+      links: data.links.map(toLinkDTO),
     };
   }
 
   async updateProfile(userId: string, input: UpdateProfileRequest) {
-    const updated = await this.repo.upsertProfile(userId, input.summary, input.name);
+    const updated = await this.repo.upsertProfile(userId, input.summary, input.name, {
+      preferredRoles: input.preferredRoles,
+      location: input.location,
+      availability: input.availability,
+    });
     return {
       user: {
         id: updated.user.id,
@@ -153,6 +180,9 @@ export class ProfileService {
         id: updated.profile.id,
         userId: updated.profile.userId,
         summary: updated.profile.summary,
+        preferredRoles: updated.profile.preferredRoles,
+        location: updated.profile.location,
+        availability: updated.profile.availability,
         createdAt: updated.profile.createdAt.toISOString(),
         updatedAt: updated.profile.updatedAt.toISOString(),
       },
@@ -438,5 +468,52 @@ export class ProfileService {
   async deleteMedia(userId: string, id: string): Promise<void> {
     const deleted = await this.repo.deleteMedia(userId, id);
     if (!deleted) throw new AppError(404, "MEDIA_NOT_FOUND", "Media item not found");
+  }
+
+  // Professional Links
+  async listLinks(userId: string): Promise<ProfessionalLinkDTO[]> {
+    return (await this.repo.listLinks(userId)).map(toLinkDTO);
+  }
+
+  async createLink(
+    userId: string,
+    input: CreateProfessionalLinkRequest,
+  ): Promise<ProfessionalLinkDTO> {
+    const created = await this.repo.createLink(userId, {
+      label: input.label,
+      url: input.url,
+      description: input.description ?? null,
+      category: input.category,
+      isActive: input.isActive,
+      sortOrder: input.sortOrder,
+    });
+    return toLinkDTO(created);
+  }
+
+  async updateLink(
+    userId: string,
+    id: string,
+    input: UpdateProfessionalLinkRequest,
+  ): Promise<ProfessionalLinkDTO> {
+    const patch: Parameters<ProfileRepository["updateLink"]>[2] = {};
+    if (input.label !== undefined) patch.label = input.label;
+    if (input.url !== undefined) patch.url = input.url;
+    if (input.description !== undefined) patch.description = input.description ?? null;
+    if (input.category !== undefined) patch.category = input.category;
+    if (input.isActive !== undefined) patch.isActive = input.isActive;
+    if (input.sortOrder !== undefined) patch.sortOrder = input.sortOrder;
+
+    const updated = await this.repo.updateLink(userId, id, patch);
+    if (!updated) throw new AppError(404, "LINK_NOT_FOUND", "Professional link not found");
+    return toLinkDTO(updated);
+  }
+
+  async reorderLinks(userId: string, orderedIds: string[]): Promise<ProfessionalLinkDTO[]> {
+    return (await this.repo.reorderLinks(userId, orderedIds)).map(toLinkDTO);
+  }
+
+  async deleteLink(userId: string, id: string): Promise<void> {
+    const deleted = await this.repo.deleteLink(userId, id);
+    if (!deleted) throw new AppError(404, "LINK_NOT_FOUND", "Professional link not found");
   }
 }

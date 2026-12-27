@@ -829,5 +829,103 @@ https://trackr-io.vercel.app/
         await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
       }
     });
+
+    it("persists candidate preferences and Professional Links CRUD/reorder/isolation in real PostgreSQL", async () => {
+      const app = makeApp();
+      const emailLinkA = `pg-links-a-${runTag}@example.com`;
+      const emailLinkB = `pg-links-b-${runTag}@example.com`;
+
+      const regA = await request(app).post("/api/auth/register").send({
+        name: "Link Alice",
+        email: emailLinkA,
+        password: "StrongPassword123",
+      });
+      const regB = await request(app).post("/api/auth/register").send({
+        name: "Link Bob",
+        email: emailLinkB,
+        password: "StrongPassword123",
+      });
+      const userAId = regA.body.user.id as string;
+      const userBId = regB.body.user.id as string;
+      const authA = { Authorization: `Bearer ${regA.body.accessToken as string}` };
+      const authB = { Authorization: `Bearer ${regB.body.accessToken as string}` };
+
+      try {
+        const prefRes = await request(app).put("/api/profile").set(authA).send({
+          summary: "Full-stack builder",
+          preferredRoles: ["SDE", "Backend Engineer"],
+          location: "Bengaluru / Remote",
+          availability: "Immediate",
+        });
+        expect(prefRes.status).toBe(200);
+        expect(prefRes.body.profile.preferredRoles).toEqual(["SDE", "Backend Engineer"]);
+
+        // Reject unsafe javascript: URL
+        const unsafe = await request(app).post("/api/profile/links").set(authA).send({
+          label: "Bad",
+          url: "javascript:alert(1)",
+          category: "CUSTOM",
+        });
+        expect(unsafe.status).toBe(400);
+
+        const l1 = await request(app).post("/api/profile/links").set(authA).send({
+          label: "Resume",
+          url: "https://resume.example/a",
+          category: "RESUME",
+          isActive: true,
+        });
+        const l2 = await request(app).post("/api/profile/links").set(authA).send({
+          label: "GitHub",
+          url: "https://github.com/alice",
+          category: "GITHUB",
+          isActive: true,
+        });
+        expect(l1.status).toBe(201);
+        expect(l2.status).toBe(201);
+
+        // Cross-user isolation
+        expect(
+          (await request(app).delete(`/api/profile/links/${l1.body.link.id}`).set(authB)).status,
+        ).toBe(404);
+        expect(
+          (
+            await request(app)
+              .put(`/api/profile/links/${l1.body.link.id}`)
+              .set(authB)
+              .send({ label: "Hijack" })
+          ).status,
+        ).toBe(404);
+
+        // Reorder
+        const reordered = await request(app)
+          .patch("/api/profile/links/reorder")
+          .set(authA)
+          .send({ orderedIds: [l2.body.link.id, l1.body.link.id] });
+        expect(reordered.status).toBe(200);
+        expect(reordered.body.links.map((l: { id: string }) => l.id)).toEqual([
+          l2.body.link.id,
+          l1.body.link.id,
+        ]);
+
+        // Toggle inactive & delete
+        const toggled = await request(app)
+          .put(`/api/profile/links/${l2.body.link.id}`)
+          .set(authA)
+          .send({ isActive: false });
+        expect(toggled.status).toBe(200);
+        expect(toggled.body.link.isActive).toBe(false);
+
+        const profileA = await request(app).get("/api/profile").set(authA);
+        expect(profileA.body.links).toHaveLength(2);
+        expect(profileA.body.profile.location).toBe("Bengaluru / Remote");
+
+        expect(
+          (await request(app).delete(`/api/profile/links/${l1.body.link.id}`).set(authA)).status,
+        ).toBe(204);
+        expect((await prisma.professionalLink.count({ where: { userId: userAId } }))).toBe(1);
+      } finally {
+        await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
+      }
+    });
   },
 );

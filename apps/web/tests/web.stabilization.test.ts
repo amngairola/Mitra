@@ -534,9 +534,40 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
     expect(outreachSrc).toContain("Standard referral request");
     expect(outreachSrc).toContain("Short referral request");
     expect(outreachSrc).toContain("Project-focused");
-    expect(outreachSrc).toContain("Connection message");
+    expect(outreachSrc).toContain("Connection request");
+    expect(outreachSrc).toContain("Message after connecting");
     expect(outreachSrc).toContain("Direct referral request");
-    expect(outreachSrc).toContain("Follow-up after connecting");
+    expect(outreachSrc).toContain("Follow-up after no response");
+
+    const privacySrc = read("../src/app/privacy/page.tsx");
+    expect(privacySrc).toContain("Privacy Overview");
+    expect(privacySrc).toContain("Information We Collect");
+    expect(privacySrc).toContain("How We Use Your Information");
+    expect(privacySrc).toContain("Data Protection");
+    expect(privacySrc).toContain("AI and Personal Data");
+    expect(privacySrc).toContain("Gmail Permissions");
+    expect(privacySrc).toContain("Your Control Over Your Data");
+    expect(privacySrc).toContain("NEXT_PUBLIC_PRIVACY_CONTACT_EMAIL");
+    expect(privacySrc).not.toContain("AES-256");
+    expect(privacySrc).not.toContain("JWT");
+    expect(privacySrc).not.toContain("callback/google");
+
+    const settingsSrcCheck = read("../src/components/features/settings/settings-view.tsx");
+    expect(settingsSrcCheck).toContain('href="/privacy"');
+    const dashboardShellSrc = read("../src/components/layout/dashboard-shell.tsx");
+    expect(dashboardShellSrc).toContain('href="/privacy"');
+    const authShellNavSrc = read("../src/components/layout/auth-shell.tsx");
+    expect(authShellNavSrc).toContain('href="/privacy"');
+
+    const composerSrc = read("../src/components/features/emails/email-composer.tsx");
+    expect(composerSrc).toContain("Startup cold outreach");
+    expect(composerSrc).toContain("Direct job application");
+    expect(composerSrc).toContain("Recruiter outreach");
+    expect(composerSrc).toContain("Founder outreach");
+    expect(composerSrc).toContain("Follow-up after application");
+    expect(composerSrc).toContain("Follow-up after assessment");
+    expect(composerSrc).toContain("useGenerateOutreach");
+    expect(composerSrc).toContain("EmailApprovalDialog");
 
     const addJobSrc = read("../src/components/features/jobs/add-job-dialog.tsx");
     const addRefSrc = read("../src/components/features/referrals/add-referral-dialog.tsx");

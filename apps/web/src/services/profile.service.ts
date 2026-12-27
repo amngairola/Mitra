@@ -2,16 +2,19 @@ import type {
   CareerProfileResponse,
   CreateEducationRequest,
   CreateExperienceRequest,
+  CreateProfessionalLinkRequest,
   CreateProfileMediaRequest,
   CreateProjectRequest,
   EducationDTO,
   ExperienceDTO,
+  ProfessionalLinkDTO,
   ProfileMediaDTO,
   ProjectDTO,
   ResumeDTO,
   SkillDTO,
   UpdateEducationRequest,
   UpdateExperienceRequest,
+  UpdateProfessionalLinkRequest,
   UpdateProfileRequest,
   UpdateProjectRequest,
 } from "@applyflow/shared";
@@ -119,5 +122,31 @@ export const profileService = {
   },
   deleteMedia(id: string): Promise<void> {
     return apiClient.delete<void>(`/api/profile/media/${encodeURIComponent(id)}`);
+  },
+
+  // Professional links
+  async createLink(input: CreateProfessionalLinkRequest): Promise<ProfessionalLinkDTO> {
+    const res = await apiClient.post<{ link: ProfessionalLinkDTO }>("/api/profile/links", input);
+    return res.link;
+  },
+  async updateLink(
+    id: string,
+    input: UpdateProfessionalLinkRequest,
+  ): Promise<ProfessionalLinkDTO> {
+    const res = await apiClient.put<{ link: ProfessionalLinkDTO }>(
+      `/api/profile/links/${encodeURIComponent(id)}`,
+      input,
+    );
+    return res.link;
+  },
+  async reorderLinks(orderedIds: string[]): Promise<ProfessionalLinkDTO[]> {
+    const res = await apiClient.patch<{ links: ProfessionalLinkDTO[] }>(
+      "/api/profile/links/reorder",
+      { orderedIds },
+    );
+    return res.links;
+  },
+  deleteLink(id: string): Promise<void> {
+    return apiClient.delete<void>(`/api/profile/links/${encodeURIComponent(id)}`);
   },
 };

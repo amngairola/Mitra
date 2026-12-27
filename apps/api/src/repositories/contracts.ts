@@ -3,6 +3,7 @@ import type {
   DuplicateMatchReason,
   JobSourceType,
   JobStatus,
+  ProfessionalLinkCategory,
   ProfileMediaType,
   ReferralSourceType,
 } from "@applyflow/shared";
@@ -32,6 +33,9 @@ export interface UserProfileEntity {
   id: string;
   userId: string;
   summary: string;
+  preferredRoles: string[];
+  location: string | null;
+  availability: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -87,6 +91,19 @@ export interface ProfileMediaEntity {
   type: ProfileMediaType;
   title: string;
   mediaUrl: string;
+}
+
+export interface ProfessionalLinkEntity {
+  id: string;
+  userId: string;
+  label: string;
+  url: string;
+  description: string | null;
+  category: ProfessionalLinkCategory;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface JobEntity {
@@ -188,8 +205,18 @@ export interface ProfileRepository {
     experience: ExperienceEntity[];
     resume: ResumeEntity | null;
     media: ProfileMediaEntity[];
+    links: ProfessionalLinkEntity[];
   } | null>;
-  upsertProfile(userId: string, summary: string, name?: string): Promise<{
+  upsertProfile(
+    userId: string,
+    summary: string,
+    name?: string,
+    preferences?: {
+      preferredRoles?: string[];
+      location?: string | null;
+      availability?: string | null;
+    },
+  ): Promise<{
     user: UserEntity;
     profile: UserProfileEntity;
   }>;
@@ -246,6 +273,33 @@ export interface ProfileRepository {
     input: { type: ProfileMediaType; title: string; mediaUrl: string },
   ): Promise<ProfileMediaEntity>;
   deleteMedia(userId: string, id: string): Promise<boolean>;
+
+  listLinks(userId: string): Promise<ProfessionalLinkEntity[]>;
+  createLink(
+    userId: string,
+    input: {
+      label: string;
+      url: string;
+      description: string | null;
+      category: ProfessionalLinkCategory;
+      isActive: boolean;
+      sortOrder?: number;
+    },
+  ): Promise<ProfessionalLinkEntity>;
+  updateLink(
+    userId: string,
+    id: string,
+    data: Partial<{
+      label: string;
+      url: string;
+      description: string | null;
+      category: ProfessionalLinkCategory;
+      isActive: boolean;
+      sortOrder: number;
+    }>,
+  ): Promise<ProfessionalLinkEntity | null>;
+  reorderLinks(userId: string, orderedIds: string[]): Promise<ProfessionalLinkEntity[]>;
+  deleteLink(userId: string, id: string): Promise<boolean>;
 }
 
 export interface JobsRepository {

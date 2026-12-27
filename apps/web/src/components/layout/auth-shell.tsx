@@ -80,7 +80,10 @@ export function AuthShell({ children }: AuthShellProps) {
         </div>
 
         <p className="text-center text-xs text-zinc-500">
-          Keep your applications, career profile, and referral outreach organized in one place.
+          Keep your applications, career profile, and referral outreach organized in one place.{" "}
+          <Link href="/privacy" className="text-zinc-400 underline-offset-4 hover:text-zinc-200 hover:underline">
+            Privacy &amp; Security
+          </Link>
         </p>
       </div>
     </div>

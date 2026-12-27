@@ -1,12 +1,15 @@
 import {
   createEducationSchema,
   createExperienceSchema,
+  createProfessionalLinkSchema,
   createProfileMediaSchema,
   createProjectSchema,
   createSkillSchema,
   idParamSchema,
+  reorderProfessionalLinksSchema,
   updateEducationSchema,
   updateExperienceSchema,
+  updateProfessionalLinkSchema,
   updateProfileSchema,
   updateProjectSchema,
   updateSkillSchema,
@@ -61,6 +64,29 @@ export function createProfileRouter(
     "/media/:id",
     validateRequest({ params: idParamSchema }),
     controller.deleteMedia,
+  );
+
+  // Professional Links CRUD & Reorder
+  router.get("/links", controller.listLinks);
+  router.post(
+    "/links",
+    validateRequest({ body: createProfessionalLinkSchema }),
+    controller.createLink,
+  );
+  router.patch(
+    "/links/reorder",
+    validateRequest({ body: reorderProfessionalLinksSchema }),
+    controller.reorderLinks,
+  );
+  router.put(
+    "/links/:id",
+    validateRequest({ params: idParamSchema, body: updateProfessionalLinkSchema }),
+    controller.updateLink,
+  );
+  router.delete(
+    "/links/:id",
+    validateRequest({ params: idParamSchema }),
+    controller.deleteLink,
   );
 
   // Skills CRUD

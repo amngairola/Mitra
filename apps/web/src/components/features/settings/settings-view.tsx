@@ -8,8 +8,10 @@ import {
   LogOut,
   Mail,
   Shield,
+  ShieldCheck,
   Unplug,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -317,6 +319,25 @@ export function SettingsView() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Privacy & Security */}
+      <Card>
+        <CardHeader className="flex flex-row items-start justify-between gap-4">
+          <div className="space-y-1">
+            <CardTitle className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              Privacy &amp; Security
+            </CardTitle>
+            <CardDescription>
+              Review what data Mitra stores, how AI drafting uses your profile, and how optional
+              Gmail permissions work.
+            </CardDescription>
+          </div>
+          <Button variant="outline" size="sm" asChild className="shrink-0">
+            <Link href="/privacy">View Policy</Link>
+          </Button>
+        </CardHeader>
+      </Card>
 
       {/* Logout */}
       <Card className="border-red-500/20">

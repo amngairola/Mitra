@@ -1,7 +1,7 @@
 "use client";
 
 import type { CareerProfileResponse } from "@applyflow/shared";
-import { ExternalLink, FileText, Github, GraduationCap, Video } from "lucide-react";
+import { ExternalLink, FileText, Github, GraduationCap, Link2, Video } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,8 @@ function formatDateRange(start: string | null, end: string | null): string {
 
 export function ProfileReview({ data }: { data: CareerProfileResponse }) {
   const { user: authUser } = useAuth();
-  const { user, profile, skills, experience, education, projects, resume, media } = data;
+  const { user, profile, skills, experience, education, projects, resume, media, links } = data;
+  const activeLinks = links.filter((l) => l.isActive);
   const introVideos = media.filter((m) => m.type === "INTRO_VIDEO");
   const projectVideos = media.filter((m) => m.type === "PROJECT_VIDEO");
 
@@ -47,6 +48,15 @@ export function ProfileReview({ data }: { data: CareerProfileResponse }) {
                 </Badge>
               </div>
               <p className="text-xs text-muted-foreground">{user.email}</p>
+              {(profile?.location || profile?.availability || (profile?.preferredRoles?.length ?? 0) > 0) && (
+                <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-zinc-400">
+                  {profile?.location && <span>Location: {profile.location}</span>}
+                  {profile?.availability && <span>· Availability: {profile.availability}</span>}
+                  {profile?.preferredRoles && profile.preferredRoles.length > 0 && (
+                    <span>· Target roles: {profile.preferredRoles.join(", ")}</span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -75,6 +85,53 @@ export function ProfileReview({ data }: { data: CareerProfileResponse }) {
               </div>
             )}
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Link2 className="h-4 w-4 text-primary" />
+            Professional Links
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {activeLinks.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No active professional links added yet.</p>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {activeLinks.map((link) => {
+                const safeUrl = getSafeExternalUrl(link.url);
+                return (
+                  <div
+                    key={link.id}
+                    className="rounded-lg border border-border bg-[#111114] p-3.5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-foreground">{link.label}</p>
+                      <Badge variant="outline" className="text-[10px] py-0">
+                        {link.category}
+                      </Badge>
+                    </div>
+                    {safeUrl && (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex max-w-full items-center gap-1 truncate text-xs text-primary hover:underline"
+                      >
+                        <span className="truncate">{safeUrl}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </a>
+                    )}
+                    {link.description && (
+                      <p className="text-[11px] text-muted-foreground">{link.description}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -211,6 +268,53 @@ export function ProfileReview({ data }: { data: CareerProfileResponse }) {
               </div>
             );
           })
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Link2 className="h-4 w-4 text-primary" />
+            Professional Links
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {activeLinks.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No active professional links added yet.</p>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {activeLinks.map((link) => {
+                const safeUrl = getSafeExternalUrl(link.url);
+                return (
+                  <div
+                    key={link.id}
+                    className="rounded-lg border border-border bg-[#111114] p-3.5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-foreground">{link.label}</p>
+                      <Badge variant="outline" className="text-[10px] py-0">
+                        {link.category}
+                      </Badge>
+                    </div>
+                    {safeUrl && (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex max-w-full items-center gap-1 truncate text-xs text-primary hover:underline"
+                      >
+                        <span className="truncate">{safeUrl}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </a>
+                    )}
+                    {link.description && (
+                      <p className="text-[11px] text-muted-foreground">{link.description}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </CardContent>
       </Card>

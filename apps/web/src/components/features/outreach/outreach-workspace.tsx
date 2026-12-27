@@ -64,9 +64,10 @@ const EMAIL_MODES: ReadonlyArray<{ value: EmailOutreachMode; label: string }> = 
 ];
 
 const LINKEDIN_MODES: ReadonlyArray<{ value: LinkedInOutreachMode; label: string }> = [
-  { value: "connection", label: "Connection message" },
+  { value: "connection", label: "Connection request" },
+  { value: "message_after_connecting", label: "Message after connecting" },
   { value: "direct_referral", label: "Direct referral request" },
-  { value: "follow_up", label: "Follow-up after connecting" },
+  { value: "follow_up_no_response", label: "Follow-up after no response" },
 ];
 
 function createIdempotencyKey(): string {
@@ -191,6 +192,7 @@ export function OutreachWorkspace() {
     try {
       const result = await generateOutreach.mutateAsync({
         channel,
+        purpose: "referral",
         mode: channel === "email" ? emailMode : linkedinMode,
         contactId: selectedContact.id,
         jobId: relatedJob?.id ?? null,

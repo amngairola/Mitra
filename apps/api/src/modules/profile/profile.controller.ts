@@ -49,6 +49,42 @@ export function createProfileController(profileService: ProfileService) {
     res.status(204).send();
   };
 
+  // Professional Links
+  const listLinks: RequestHandler = async (req, res) => {
+    const links = await profileService.listLinks(getAuthenticatedUserId(req));
+    res.status(200).json({ links });
+  };
+
+  const createLink: RequestHandler = async (req, res) => {
+    const link = await profileService.createLink(getAuthenticatedUserId(req), req.body);
+    res.status(201).json({ link });
+  };
+
+  const updateLink: RequestHandler = async (req, res) => {
+    const link = await profileService.updateLink(
+      getAuthenticatedUserId(req),
+      getValidatedIdParam(res, "Professional link"),
+      req.body,
+    );
+    res.status(200).json({ link });
+  };
+
+  const reorderLinks: RequestHandler = async (req, res) => {
+    const links = await profileService.reorderLinks(
+      getAuthenticatedUserId(req),
+      req.body.orderedIds,
+    );
+    res.status(200).json({ links });
+  };
+
+  const deleteLink: RequestHandler = async (req, res) => {
+    await profileService.deleteLink(
+      getAuthenticatedUserId(req),
+      getValidatedIdParam(res, "Professional link"),
+    );
+    res.status(204).send();
+  };
+
   // Skills
   const listSkills: RequestHandler = async (req, res) => {
     const skills = await profileService.listSkills(getAuthenticatedUserId(req));
@@ -158,6 +194,11 @@ export function createProfileController(profileService: ProfileService) {
     listMedia,
     createMedia,
     deleteMedia,
+    listLinks,
+    createLink,
+    updateLink,
+    reorderLinks,
+    deleteLink,
     listSkills,
     createSkill,
     updateSkill,

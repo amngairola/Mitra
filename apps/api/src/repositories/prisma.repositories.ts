@@ -166,6 +166,7 @@ export const prismaProfileRepository: ProfileRepository = {
         experiences: { orderBy: { startDate: "desc" } },
         resumes: { orderBy: { uploadedAt: "desc" }, take: 1 },
         profileMedia: { orderBy: { title: "asc" } },
+        professionalLinks: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
       },
     });
 
@@ -180,18 +181,34 @@ export const prismaProfileRepository: ProfileRepository = {
       experience: user.experiences,
       resume: user.resumes[0] ?? null,
       media: user.profileMedia,
+      links: user.professionalLinks,
     };
   },
 
-  async upsertProfile(userId, summary, name) {
+  async upsertProfile(userId, summary, name, preferences) {
+    const profilePatch: Prisma.UserProfileUpdateInput = { summary };
+    const profileCreate: Prisma.UserProfileUncheckedCreateInput = { userId, summary };
+    if (preferences?.preferredRoles !== undefined) {
+      profilePatch.preferredRoles = preferences.preferredRoles;
+      profileCreate.preferredRoles = preferences.preferredRoles;
+    }
+    if (preferences?.location !== undefined) {
+      profilePatch.location = preferences.location;
+      profileCreate.location = preferences.location;
+    }
+    if (preferences?.availability !== undefined) {
+      profilePatch.availability = preferences.availability;
+      profileCreate.availability = preferences.availability;
+    }
+
     const [user, profile] = await prisma.$transaction([
       name
         ? prisma.user.update({ where: { id: userId }, data: { name } })
         : prisma.user.findUniqueOrThrow({ where: { id: userId } }),
       prisma.userProfile.upsert({
         where: { userId },
-        create: { userId, summary },
-        update: { summary },
+        create: profileCreate,
+        update: profilePatch,
       }),
     ]);
     return { user, profile };
@@ -297,6 +314,70 @@ export const prismaProfileRepository: ProfileRepository = {
   },
   async deleteMedia(userId, id) {
     const result = await prisma.profileMedia.deleteMany({ where: { id, userId } });
+    return result.count > 0;
+  },
+
+  listLinks(userId) {
+    return prisma.professionalLink.findMany({
+      where: { userId },
+      orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+    });
+  },
+  async createLink(userId, input) {
+    let sortOrder = input.sortOrder;
+    if (sortOrder === undefined) {
+      const last = await prisma.professionalLink.findFirst({
+        where: { userId },
+        orderBy: { sortOrder: "desc" },
+        select: { sortOrder: true },
+      });
+      sortOrder = last ? last.sortOrder + 1 : 0;
+    }
+    return prisma.professionalLink.create({
+      data: {
+        userId,
+        label: input.label,
+        url: input.url,
+        description: input.description,
+        category: input.category,
+        isActive: input.isActive,
+        sortOrder,
+      },
+    });
+  },
+  async updateLink(userId, id, data) {
+    const existing = await prisma.professionalLink.findFirst({ where: { id, userId } });
+    if (!existing) return null;
+    return prisma.professionalLink.update({ where: { id }, data });
+  },
+  async reorderLinks(userId, orderedIds) {
+    const existing = await prisma.professionalLink.findMany({
+      where: { userId },
+      orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+      select: { id: true },
+    });
+    const ownedSet = new Set(existing.map((item) => item.id));
+    const finalOrder = [
+      ...orderedIds.filter((id) => ownedSet.has(id)),
+      ...existing.map((item) => item.id).filter((id) => !orderedIds.includes(id)),
+    ];
+
+    await prisma.$transaction(
+      finalOrder.map((id, index) =>
+        prisma.professionalLink.updateMany({
+          where: { id, userId },
+          data: { sortOrder: index },
+        }),
+      ),
+    );
+
+    return prisma.professionalLink.findMany({
+      where: { userId },
+      orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+    });
+  },
+  async deleteLink(userId, id) {
+    const result = await prisma.professionalLink.deleteMany({ where: { id, userId } });
     return result.count > 0;
   },
 };

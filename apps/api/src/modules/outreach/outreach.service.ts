@@ -5,6 +5,10 @@ import type {
   GenerateOutreachRequest,
   GenerateOutreachResponse,
   OutreachAlternativeDTO,
+  OutreachMode,
+  OutreachPurpose,
+  OutreachRelevanceItemDTO,
+  OutreachSelectedLinkDTO,
 } from "@applyflow/shared";
 import { env } from "../../config/env.js";
 import type {
@@ -16,10 +20,14 @@ import type {
 } from "../../repositories/contracts.js";
 import { AppError } from "../../utils/appError.js";
 import {
-  buildOutreachSystemPrompt,
-  buildOutreachUserPrompt,
-  type OutreachPromptContext,
-} from "./outreach.prompts.js";
+  buildRelevanceMap,
+  extractJobRequirements,
+  rankProjectsForRole,
+  selectRelevantLinks,
+} from "./outreach.analyzer.js";
+import { resolveMode, resolvePurpose, retrieveUserOutreachEntities } from "./outreach.context.js";
+import { selectAndBuildPrompt } from "./outreach.prompts.js";
+import type { CareerContext, OutreachContext } from "./outreach.types.js";
 import { parseRawOutreachJson, validateOutreachAlternatives } from "./outreach.validator.js";
 
 export type OutreachLlmRunner = (input: {
@@ -44,7 +52,7 @@ export function createDefaultGeminiOutreachRunner(
     const model = new ChatGoogleGenerativeAI({
       apiKey: trimmedKey,
       model: modelName,
-      temperature: 0.7,
+      temperature: 0.65,
     });
 
     try {
@@ -62,8 +70,7 @@ export function createDefaultGeminiOutreachRunner(
       return "";
     } catch (error) {
       console.error(
-        "[outreach.ai] generation_failed reason=",
-        error instanceof Error ? error.name : "UnknownError",
+        `[outreach.ai] generation_failed reason=${error instanceof Error ? error.name : "UnknownError"}`,
       );
       throw new AppError(
         502,
@@ -74,48 +81,21 @@ export function createDefaultGeminiOutreachRunner(
   };
 }
 
-function tokenizeKeywords(text: string): Set<string> {
-  const stopWords = new Set([
-    "the",
-    "and",
-    "for",
-    "with",
-    "using",
-    "from",
-    "that",
-    "this",
-    "role",
-    "team",
-    "work",
-    "will",
-    "have",
-    "your",
-    "our",
-  ]);
-  return new Set(
-    (text.toLowerCase().match(/[a-z0-9.+#-]{2,}/g) ?? []).filter((w) => !stopWords.has(w)),
-  );
-}
-
-function scoreOverlap(text: string, targetKeywords: Set<string>): number {
-  if (targetKeywords.size === 0) return 0;
-  let score = 0;
-  const lower = text.toLowerCase();
-  for (const kw of targetKeywords) {
-    if (lower.includes(kw)) score += 1;
-  }
-  return score;
-}
-
-function truncateText(text: string, maxChars: number): string {
-  const clean = text.replace(/\s+/g, " ").trim();
-  if (clean.length <= maxChars) return clean;
-  return `${clean.slice(0, maxChars - 1).trim()}…`;
-}
-
 const OutreachState = Annotation.Root({
   userId: Annotation<string>(),
   request: Annotation<GenerateOutreachRequest>(),
+  purpose: Annotation<OutreachPurpose>({
+    reducer: (_prev, next) => next,
+    default: () => "startup_cold_email",
+  }),
+  mode: Annotation<OutreachMode>({
+    reducer: (_prev, next) => next,
+    default: () => "project_focused",
+  }),
+  career: Annotation<CareerContext | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
   contact: Annotation<ReferralContactEntity | null>({
     reducer: (_prev, next) => next,
     default: () => null,
@@ -124,9 +104,41 @@ const OutreachState = Annotation.Root({
     reducer: (_prev, next) => next,
     default: () => null,
   }),
-  context: Annotation<OutreachPromptContext | null>({
+  companyName: Annotation<string>({
+    reducer: (_prev, next) => next,
+    default: () => "",
+  }),
+  roleTitle: Annotation<string | null>({
     reducer: (_prev, next) => next,
     default: () => null,
+  }),
+  requirements: Annotation<string[]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  relevanceMap: Annotation<OutreachRelevanceItemDTO[]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  rankedProjects: Annotation<CareerContext["projects"]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  rankedExperience: Annotation<CareerContext["experience"]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  rankedSkills: Annotation<string[]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  selectedLinks: Annotation<OutreachSelectedLinkDTO[]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  missingProfileHints: Annotation<string[]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
   }),
   systemPrompt: Annotation<string>({
     reducer: (_prev, next) => next,
@@ -158,113 +170,110 @@ export class OutreachService {
     userId: string,
     input: GenerateOutreachRequest,
   ): Promise<GenerateOutreachResponse> {
+    const purpose = resolvePurpose(input);
+    const mode = resolveMode(input, purpose);
+
     const graph = new StateGraph(OutreachState)
-      .addNode("loadContext", async (state) => {
-        const contact = await this.referralsRepo.findById(state.userId, state.request.contactId);
-        if (!contact) {
-          throw new AppError(404, "REFERRAL_NOT_FOUND", "Referral contact not found.");
-        }
-
-        let job: JobEntity | null = null;
-        if (state.request.jobId) {
-          job = await this.jobsRepo.findById(state.userId, state.request.jobId);
-          if (!job) {
-            throw new AppError(404, "JOB_NOT_FOUND", "Selected job not found.");
-          }
-        } else {
-          const matched = await this.jobsRepo.list(state.userId, {
-            page: 1,
-            limit: 5,
-            search: contact.company,
-            sort: "newest",
-          });
-          job =
-            matched.jobs.find(
-              (j) => j.company.toLowerCase() === contact.company.toLowerCase(),
-            ) ?? null;
-        }
-
-        const fullProfile = await this.profileRepo.getFullProfile(state.userId);
-        if (!fullProfile) {
-          throw new AppError(404, "USER_NOT_FOUND", "User account was not found.");
-        }
-
-        const roleKeywords = tokenizeKeywords(
-          `${job?.role ?? ""} ${job?.description ?? ""} ${state.request.customInstruction ?? ""}`,
+      .addNode("retrieveCareer", async (state) => {
+        const loaded = await retrieveUserOutreachEntities(
+          state.userId,
+          state.request,
+          this.profileRepo,
+          this.referralsRepo,
+          this.jobsRepo,
         );
-
-        const rankedSkills = [...fullProfile.skills]
-          .sort((a, b) => scoreOverlap(b.name, roleKeywords) - scoreOverlap(a.name, roleKeywords))
+        return {
+          career: loaded.career,
+          contact: loaded.contact,
+          job: loaded.job,
+          companyName: loaded.companyName || "your team",
+          roleTitle: loaded.roleTitle,
+          missingProfileHints: loaded.missingProfileHints,
+        };
+      })
+      .addNode("analyzeJob", async (state) => {
+        if (!state.career) {
+          throw new AppError(500, "INTERNAL_SERVER_ERROR", "Career context unavailable.");
+        }
+        const requirements = extractJobRequirements(
+          state.roleTitle,
+          state.job?.description,
+          state.request.customInstruction,
+        );
+        const relevanceMap = buildRelevanceMap(requirements, state.career);
+        return { requirements, relevanceMap };
+      })
+      .addNode("rankEvidenceAndLinks", async (state) => {
+        if (!state.career) {
+          throw new AppError(500, "INTERNAL_SERVER_ERROR", "Career context unavailable.");
+        }
+        const rankedProjects = rankProjectsForRole(
+          state.career,
+          state.roleTitle,
+          state.job?.description,
+          state.purpose,
+          state.request.customInstruction,
+          2,
+        );
+        const rankedExperience = state.career.experience.slice(0, 2);
+        const reqLower = state.requirements.map((r) => r.toLowerCase());
+        const rankedSkills = [...state.career.skills]
+          .sort((a, b) => {
+            const aMatch = reqLower.some((r) => r.includes(a.name.toLowerCase()) || a.name.toLowerCase().includes(r.split(" ")[0] ?? "")) ? 1 : 0;
+            const bMatch = reqLower.some((r) => r.includes(b.name.toLowerCase()) || b.name.toLowerCase().includes(r.split(" ")[0] ?? "")) ? 1 : 0;
+            return bMatch - aMatch;
+          })
           .slice(0, 10)
           .map((s) => s.name);
 
-        const rankedProjects = [...fullProfile.projects]
-          .sort(
-            (a, b) =>
-              scoreOverlap(`${b.name} ${b.description} ${b.technologies.join(" ")}`, roleKeywords) -
-              scoreOverlap(`${a.name} ${a.description} ${a.technologies.join(" ")}`, roleKeywords),
-          )
-          .slice(0, 3)
-          .map((p) => ({
-            name: p.name,
-            description: truncateText(p.description, 240),
-            technologies: p.technologies.slice(0, 8),
-            githubUrl: p.githubUrl,
-            projectUrl: p.projectUrl,
-          }));
+        const selectedLinks = selectRelevantLinks(
+          state.career,
+          state.roleTitle,
+          state.requirements,
+          rankedProjects,
+          state.purpose,
+        );
 
-        const relevantExperience = [...fullProfile.experience]
-          .sort(
-            (a, b) =>
-              scoreOverlap(`${b.designation} ${b.company} ${b.description}`, roleKeywords) -
-              scoreOverlap(`${a.designation} ${a.company} ${a.description}`, roleKeywords),
-          )
-          .slice(0, 2)
-          .map((e) => ({
-            company: e.company,
-            designation: e.designation,
-            summary: truncateText(e.description, 220),
-          }));
-
-        const education = fullProfile.education.slice(0, 2).map((ed) => {
-          const degreePart = [ed.degree, ed.fieldOfStudy].filter(Boolean).join(" in ");
-          return degreePart ? `${degreePart} — ${ed.institution}` : ed.institution;
-        });
-
-        const portfolioLinks = fullProfile.media
-          .filter((m) => m.type === "INTRO_VIDEO" || m.type === "PROJECT_VIDEO")
-          .slice(0, 2)
-          .map((m) => `${m.title}: ${m.mediaUrl}`);
-
-        const context: OutreachPromptContext = {
-          channel: state.request.channel,
-          mode: state.request.mode,
-          candidateName: fullProfile.user.name,
-          education,
-          summary: truncateText(fullProfile.profile?.summary ?? "", 320),
-          relevantSkills: rankedSkills,
-          relevantExperience,
-          relevantProjects: rankedProjects,
-          portfolioLinks,
-          targetCompany: contact.company,
-          targetRole: job?.role ?? null,
-          jobDescriptionExcerpt: job?.description ? truncateText(job.description, 450) : null,
-          contactName: contact.name,
-          contactDesignation: contact.designation,
-          contactNotes: contact.notes ? truncateText(contact.notes, 220) : null,
-          customInstruction: state.request.customInstruction?.trim() || null,
-        };
-
-        return { contact, job, context };
+        return { rankedProjects, rankedExperience, rankedSkills, selectedLinks };
       })
       .addNode("buildPrompt", async (state) => {
-        if (!state.context) {
-          throw new AppError(500, "INTERNAL_SERVER_ERROR", "Unable to prepare outreach context.");
+        if (!state.career) {
+          throw new AppError(500, "INTERNAL_SERVER_ERROR", "Career context unavailable.");
         }
-        return {
-          systemPrompt: buildOutreachSystemPrompt(state.request.channel),
-          userPrompt: buildOutreachUserPrompt(state.context),
+        const ctx: OutreachContext = {
+          channel: state.request.channel,
+          purpose: state.purpose,
+          mode: state.mode,
+          career: state.career,
+          company: {
+            name: state.companyName,
+            description: state.request.companyDescription?.trim() || undefined,
+            stage: state.request.companyStage?.trim() || undefined,
+          },
+          job: state.roleTitle
+            ? {
+                title: state.roleTitle,
+                description: state.job?.description,
+                url: state.job?.jobUrl ?? undefined,
+                requirements: state.requirements,
+              }
+            : undefined,
+          recipient: {
+            name: state.request.recipientName?.trim() || state.contact?.name || undefined,
+            designation:
+              state.request.recipientDesignation?.trim() || state.contact?.designation || undefined,
+            relationship:
+              state.request.recipientRelationship?.trim() || state.contact?.notes || undefined,
+          },
+          rankedProjects: state.rankedProjects,
+          rankedExperience: state.rankedExperience,
+          rankedSkills: state.rankedSkills,
+          relevanceMap: state.relevanceMap,
+          selectedLinks: state.selectedLinks,
+          missingProfileHints: state.missingProfileHints,
+          customInstructions: state.request.customInstruction?.trim() || undefined,
         };
+        return selectAndBuildPrompt(ctx);
       })
       .addNode("generateDrafts", async (state) => {
         const rawOutput = await this.llmRunner({
@@ -275,11 +284,16 @@ export class OutreachService {
       })
       .addNode("validateDrafts", async (state) => {
         const parsed = parseRawOutreachJson(state.rawOutput);
-        const alternatives = validateOutreachAlternatives(parsed, state.request.channel);
+        const alternatives = validateOutreachAlternatives(parsed, state.request.channel, {
+          allowedUrls: state.career?.allowedUrls ?? [],
+          verifiedCorpusText: state.career?.verifiedCorpusText ?? "",
+        });
         return { alternatives };
       })
-      .addEdge(START, "loadContext")
-      .addEdge("loadContext", "buildPrompt")
+      .addEdge(START, "retrieveCareer")
+      .addEdge("retrieveCareer", "analyzeJob")
+      .addEdge("analyzeJob", "rankEvidenceAndLinks")
+      .addEdge("rankEvidenceAndLinks", "buildPrompt")
       .addEdge("buildPrompt", "generateDrafts")
       .addEdge("generateDrafts", "validateDrafts")
       .addEdge("validateDrafts", END)
@@ -288,21 +302,27 @@ export class OutreachService {
     const finalState = await graph.invoke({
       userId,
       request: input,
+      purpose,
+      mode,
     });
 
     console.info(
-      `[outreach.ai] generated channel=${input.channel} mode=${input.mode} alternatives=${finalState.alternatives.length}`,
+      `[outreach.ai] generated channel=${input.channel} purpose=${purpose} alternatives=${finalState.alternatives.length}`,
     );
 
     return {
       channel: input.channel,
-      mode: input.mode,
+      purpose,
+      mode,
       alternatives: finalState.alternatives,
       contextSummary: {
-        company: finalState.context?.targetCompany ?? "",
-        role: finalState.context?.targetRole ?? null,
-        usedProjects: finalState.context?.relevantProjects.map((p) => p.name) ?? [],
-        usedSkills: finalState.context?.relevantSkills ?? [],
+        company: finalState.companyName,
+        role: finalState.roleTitle,
+        usedProjects: finalState.rankedProjects.map((p) => p.name),
+        usedSkills: finalState.rankedSkills,
+        selectedLinks: finalState.selectedLinks,
+        relevanceMap: finalState.relevanceMap,
+        missingProfileHints: finalState.missingProfileHints,
       },
     };
   }

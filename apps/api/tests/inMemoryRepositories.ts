@@ -10,6 +10,7 @@ import type {
   JobEntity,
   JobsRepository,
   ProfileMediaEntity,
+  ProfessionalLinkEntity,
   ProfileRepository,
   ProjectEntity,
   ReferralContactEntity,
@@ -36,6 +37,7 @@ export function createInMemoryStores() {
   const experiences: ExperienceEntity[] = [];
   const resumes: ResumeEntity[] = [];
   const media: ProfileMediaEntity[] = [];
+  const links: ProfessionalLinkEntity[] = [];
   const jobs: JobEntity[] = [];
   const referralContacts: ReferralContactEntity[] = [];
   const gmailConnections: GmailConnectionEntity[] = [];
@@ -75,6 +77,9 @@ export function createInMemoryStores() {
         id: id("prf"),
         userId: user.id,
         summary: "",
+        preferredRoles: [],
+        location: null,
+        availability: null,
         createdAt: now,
         updatedAt: now,
       });
@@ -163,9 +168,12 @@ export function createInMemoryStores() {
         experience: experiences.filter((e) => e.userId === userId),
         resume: userResumes[0] ?? null,
         media: media.filter((m) => m.userId === userId),
+        links: links
+          .filter((l) => l.userId === userId)
+          .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.getTime() - b.createdAt.getTime()),
       };
     },
-    async upsertProfile(userId, summary, name) {
+    async upsertProfile(userId, summary, name, preferences) {
       const user = users.find((u) => u.id === userId);
       if (!user) throw new Error("User not found");
       if (name) {
@@ -178,12 +186,24 @@ export function createInMemoryStores() {
           id: id("prf"),
           userId,
           summary,
+          preferredRoles: preferences?.preferredRoles ?? [],
+          location: preferences?.location ?? null,
+          availability: preferences?.availability ?? null,
           createdAt: new Date(),
           updatedAt: new Date(),
         };
         profiles.push(profile);
       } else {
         profile.summary = summary;
+        if (preferences?.preferredRoles !== undefined) {
+          profile.preferredRoles = preferences.preferredRoles;
+        }
+        if (preferences?.location !== undefined) {
+          profile.location = preferences.location;
+        }
+        if (preferences?.availability !== undefined) {
+          profile.availability = preferences.availability;
+        }
         profile.updatedAt = new Date();
       }
       return { user, profile };
@@ -320,6 +340,63 @@ export function createInMemoryStores() {
       const idx = media.findIndex((m) => m.id === mediaId && m.userId === userId);
       if (idx === -1) return false;
       media.splice(idx, 1);
+      return true;
+    },
+
+    async listLinks(userId) {
+      return links
+        .filter((l) => l.userId === userId)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.getTime() - b.createdAt.getTime());
+    },
+    async createLink(userId, input) {
+      const userLinks = links.filter((l) => l.userId === userId);
+      const maxOrder = userLinks.reduce((m, l) => Math.max(m, l.sortOrder), -1);
+      const now = new Date();
+      const item: ProfessionalLinkEntity = {
+        id: id("lnk"),
+        userId,
+        label: input.label,
+        url: input.url,
+        description: input.description,
+        category: input.category,
+        isActive: input.isActive,
+        sortOrder: input.sortOrder ?? maxOrder + 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      links.push(item);
+      return item;
+    },
+    async updateLink(userId, linkId, data) {
+      const item = links.find((l) => l.id === linkId && l.userId === userId);
+      if (!item) return null;
+      Object.assign(item, data, { updatedAt: new Date() });
+      return item;
+    },
+    async reorderLinks(userId, orderedIds) {
+      const userLinks = links
+        .filter((l) => l.userId === userId)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.getTime() - b.createdAt.getTime());
+      const ownedSet = new Set(userLinks.map((l) => l.id));
+      const finalOrder = [
+        ...orderedIds.filter((oid) => ownedSet.has(oid)),
+        ...userLinks.map((l) => l.id).filter((oid) => !orderedIds.includes(oid)),
+      ];
+      finalOrder.forEach((oid, idx) => {
+        const match = links.find((l) => l.id === oid && l.userId === userId);
+        if (match) {
+          match.sortOrder = idx;
+          match.updatedAt = new Date();
+        }
+      });
+      return links
+        .filter((l) => l.userId === userId)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.getTime() - b.createdAt.getTime());
+    },
+    async deleteLink(userId, linkId) {
+      const idx = links.findIndex((l) => l.id === linkId && l.userId === userId);
+      if (idx === -1) return false;
+      links.splice(idx, 1);
       return true;
     },
   };

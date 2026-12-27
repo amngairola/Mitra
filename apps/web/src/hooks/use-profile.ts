@@ -4,10 +4,12 @@ import type {
   CareerProfileResponse,
   CreateEducationRequest,
   CreateExperienceRequest,
+  CreateProfessionalLinkRequest,
   CreateProfileMediaRequest,
   CreateProjectRequest,
   UpdateEducationRequest,
   UpdateExperienceRequest,
+  UpdateProfessionalLinkRequest,
   UpdateProfileRequest,
   UpdateProjectRequest,
 } from "@applyflow/shared";
@@ -210,6 +212,59 @@ export function useDeleteProfileMedia() {
     onSuccess: (_void, id) => {
       queryClient.setQueryData<CareerProfileResponse>(queryKeys.profile.current, (prev) =>
         prev ? { ...prev, media: prev.media.filter((m) => m.id !== id) } : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.profile.current });
+    },
+  });
+}
+
+export function useCreateProfessionalLink() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateProfessionalLinkRequest) => profileService.createLink(input),
+    onSuccess: (link) => {
+      queryClient.setQueryData<CareerProfileResponse>(queryKeys.profile.current, (prev) =>
+        prev ? { ...prev, links: [...prev.links, link] } : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.profile.current });
+    },
+  });
+}
+
+export function useUpdateProfessionalLink() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, data }: { id: string; data: UpdateProfessionalLinkRequest }) =>
+      profileService.updateLink(id, data),
+    onSuccess: (link) => {
+      queryClient.setQueryData<CareerProfileResponse>(queryKeys.profile.current, (prev) =>
+        prev ? { ...prev, links: prev.links.map((l) => (l.id === link.id ? link : l)) } : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.profile.current });
+    },
+  });
+}
+
+export function useReorderProfessionalLinks() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (orderedIds: string[]) => profileService.reorderLinks(orderedIds),
+    onSuccess: (links) => {
+      queryClient.setQueryData<CareerProfileResponse>(queryKeys.profile.current, (prev) =>
+        prev ? { ...prev, links } : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.profile.current });
+    },
+  });
+}
+
+export function useDeleteProfessionalLink() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => profileService.deleteLink(id),
+    onSuccess: (_void, id) => {
+      queryClient.setQueryData<CareerProfileResponse>(queryKeys.profile.current, (prev) =>
+        prev ? { ...prev, links: prev.links.filter((l) => l.id !== id) } : prev,
       );
       void queryClient.invalidateQueries({ queryKey: queryKeys.profile.current });
     },
