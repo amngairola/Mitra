@@ -15,9 +15,27 @@ import type {
   JobsRepository,
 } from "../../repositories/contracts.js";
 import { AppError } from "../../utils/appError.js";
-import { extractJobFromHtml, extractJobFromText } from "../../utils/jobExtractor.js";
+import {
+  extractJobDetailsFromText,
+  extractJobFromHtml,
+  extractJobFromText,
+} from "../../utils/jobExtractor.js";
 import { extractTextFromScreenshot, type OcrEngine } from "../../utils/ocr.js";
 import type { PublicUrlFetcher } from "../../utils/urlSafety.js";
+
+function normalizeJobKey(value: string | null | undefined): string {
+  return (value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function normalizeJobUrl(raw: string | null | undefined): string {
+  if (!raw?.trim()) return "";
+  try {
+    const parsed = new URL(raw.trim());
+    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "").toLowerCase();
+  } catch {
+    return raw.trim().replace(/\/+$/, "").toLowerCase();
+  }
+}
 
 function summarizeJobEmails(logs: GmailMessageLogEntity[]) {
   let draftCount = 0;
@@ -41,6 +59,7 @@ function summarizeJobEmails(logs: GmailMessageLogEntity[]) {
 
 function toJobDTO(entity: JobEntity, logs: GmailMessageLogEntity[] = []): JobDTO {
   const emailSummary = summarizeJobEmails(logs);
+  const extractedDetails = extractJobDetailsFromText(entity.description, entity.jobUrl ?? "");
   return {
     id: entity.id,
     userId: entity.userId,
@@ -54,6 +73,7 @@ function toJobDTO(entity: JobEntity, logs: GmailMessageLogEntity[] = []): JobDTO
     jobUrl: entity.jobUrl,
     sourceType: entity.sourceType,
     status: entity.status,
+    extractedDetails,
     ...emailSummary,
     createdAt: entity.createdAt.toISOString(),
     updatedAt: entity.updatedAt.toISOString(),
@@ -68,7 +88,46 @@ export class JobsService {
     private readonly gmailRepo?: GmailRepository,
   ) {}
 
+  private async ensureNoDuplicateJob(
+    userId: string,
+    company: string,
+    role: string,
+    jobUrl: string | null | undefined,
+  ): Promise<void> {
+    const targetCompany = normalizeJobKey(company);
+    const targetRole = normalizeJobKey(role);
+    const targetUrl = normalizeJobUrl(jobUrl);
+
+    const limit = 100;
+    for (let page = 1; page <= 10; page += 1) {
+      const existing = await this.repo.list(userId, {
+        page,
+        limit,
+        sort: "newest",
+      });
+
+      const match = existing.jobs.find((job) => {
+        if (targetUrl && normalizeJobUrl(job.jobUrl) === targetUrl) return true;
+        return normalizeJobKey(job.company) === targetCompany && normalizeJobKey(job.role) === targetRole;
+      });
+
+      if (match) {
+        throw new AppError(
+          409,
+          "DUPLICATE_JOB",
+          `You already saved "${match.role}" at ${match.company}. Open the existing job instead of creating a duplicate.`,
+        );
+      }
+
+      if (existing.jobs.length < limit) {
+        break;
+      }
+    }
+  }
+
   async create(userId: string, input: CreateJobRequest): Promise<JobDTO> {
+    await this.ensureNoDuplicateJob(userId, input.company, input.role, input.jobUrl);
+
     const created = await this.repo.create(userId, {
       company: input.company,
       role: input.role,

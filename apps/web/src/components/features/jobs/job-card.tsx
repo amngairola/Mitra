@@ -134,7 +134,7 @@ export function JobCard({
           <Button variant="outline" size="sm" asChild className="h-7 text-xs">
             <Link href={`/emails?jobId=${encodeURIComponent(job.id)}`}>
               <Mail className="h-3 w-3" />
-              Write Email
+              Create Email
             </Link>
           </Button>
           <Button variant="outline" size="sm" asChild className="h-7 text-xs">

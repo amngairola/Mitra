@@ -1,4 +1,4 @@
-import { Prisma } from "@applyflow/database";
+import { isTransientDatabaseError } from "@applyflow/database";
 import type { ApiErrorResponse } from "@applyflow/shared";
 import type { ErrorRequestHandler } from "express";
 import multer from "multer";
@@ -7,14 +7,10 @@ import { env } from "../config/env.js";
 import { AppError } from "../utils/appError.js";
 import { formatZodIssues } from "../utils/validation.js";
 
-const PRISMA_UNAVAILABLE_CODES = new Set(["P1001", "P1002", "P1008", "P1017"]);
 const NETWORK_UNAVAILABLE_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET"]);
 
 function isServiceUnavailableError(err: unknown): boolean {
-  if (err instanceof Prisma.PrismaClientInitializationError) {
-    return true;
-  }
-  if (err instanceof Prisma.PrismaClientKnownRequestError && PRISMA_UNAVAILABLE_CODES.has(err.code)) {
+  if (isTransientDatabaseError(err)) {
     return true;
   }
   if (typeof err === "object" && err !== null && "code" in err) {

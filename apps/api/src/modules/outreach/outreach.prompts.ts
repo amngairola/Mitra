@@ -309,7 +309,7 @@ function formatSharedContextBlock(ctx: OutreachContext): string {
     lines.push(`- Unverified requirements / gaps (DO NOT claim): ${analysis.gaps.join(", ")}`);
   }
   if (job?.description) {
-    lines.push(`- Job description excerpt: ${job.description.slice(0, 600)}`);
+    lines.push(`- Full job description context: ${job.description.slice(0, 2500)}`);
   }
   if (recipient?.name) lines.push(`- Recipient name: ${recipient.name}`);
   if (recipient?.designation) lines.push(`- Recipient role: ${recipient.designation}`);

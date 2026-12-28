@@ -1,4 +1,4 @@
-import { prisma, Prisma } from "@applyflow/database";
+import { prisma, Prisma, withTransientDbRetry } from "@applyflow/database";
 import { JOB_STATUS_VALUES, type JobStatus } from "@applyflow/shared";
 import { AppError } from "../utils/appError.js";
 import type {
@@ -30,23 +30,25 @@ function createEmptyStatusCounts(): Record<JobStatus, number> {
 
 export const prismaAuthRepository: AuthRepository = {
   findUserByEmail(email) {
-    return prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+    return withTransientDbRetry(() => prisma.user.findUnique({ where: { email: email.toLowerCase() } }));
   },
 
   findUserById(id) {
-    return prisma.user.findUnique({ where: { id } });
+    return withTransientDbRetry(() => prisma.user.findUnique({ where: { id } }));
   },
 
   findUserByGoogleId(googleId) {
-    return prisma.user.findUnique({ where: { googleId } });
+    return withTransientDbRetry(() => prisma.user.findUnique({ where: { googleId } }));
   },
 
   findUserByGoogleIdOrEmail(googleId, email) {
-    return prisma.user.findFirst({
-      where: {
-        OR: [{ googleId }, { email: email.toLowerCase() }],
-      },
-    });
+    return withTransientDbRetry(() =>
+      prisma.user.findFirst({
+        where: {
+          OR: [{ googleId }, { email: email.toLowerCase() }],
+        },
+      }),
+    );
   },
 
   async createUser(input) {
@@ -453,7 +455,7 @@ export const prismaJobsRepository: JobsRepository = {
   },
 
   findById(userId, id) {
-    return prisma.job.findFirst({ where: { id, userId } });
+    return withTransientDbRetry(() => prisma.job.findFirst({ where: { id, userId } }));
   },
 
   async update(userId, id, data) {

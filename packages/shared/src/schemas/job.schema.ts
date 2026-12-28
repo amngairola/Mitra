@@ -99,6 +99,28 @@ export const extractJobUrlSchema = z.object({
 });
 export type ExtractJobUrlRequest = z.infer<typeof extractJobUrlSchema>;
 
+export interface JobRecruiterContactDTO {
+  name: string;
+  email: string;
+  phone: string;
+  linkedinUrl: string;
+}
+
+export interface JobExtractedDetailsDTO {
+  workMode: string;
+  minExperienceYears: number | null;
+  maxExperienceYears: number | null;
+  requiredSkills: string[];
+  preferredSkills: string[];
+  responsibilities: string[];
+  qualifications: string[];
+  educationRequirements: string[];
+  applicationUrl: string;
+  applicationDeadline: string;
+  recruiterContact: JobRecruiterContactDTO | null;
+  additionalNotes: string[];
+}
+
 export interface JobDTO {
   id: string;
   userId: string;
@@ -112,6 +134,7 @@ export interface JobDTO {
   jobUrl: string | null;
   sourceType: JobSourceType;
   status: JobStatus;
+  extractedDetails?: JobExtractedDetailsDTO;
   emailStatus?: JobEmailStatus;
   emailDraftCount?: number;
   emailSentCount?: number;
@@ -120,7 +143,7 @@ export interface JobDTO {
   updatedAt: string;
 }
 
-export interface ExtractedJobData {
+export interface ExtractedJobData extends JobExtractedDetailsDTO {
   company: string;
   role: string;
   description: string;

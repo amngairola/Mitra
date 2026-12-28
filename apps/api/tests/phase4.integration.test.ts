@@ -63,6 +63,7 @@ describe("ApplyFlow Phase 4 — Jobs, Referrals, Extraction & Security", () => {
       profileRepository: stores.profileRepository,
       jobsRepository: stores.jobsRepository,
       referralsRepository: stores.referralsRepository,
+      gmailRepository: stores.gmailRepository,
       tokenConfig: TEST_TOKEN_CONFIG,
       ocrEngine: async (tempFilePath) => {
         seenTempFiles.push(tempFilePath);

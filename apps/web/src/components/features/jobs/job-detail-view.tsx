@@ -8,6 +8,7 @@ import {
   Calendar,
   ExternalLink,
   Loader2,
+  Mail,
   MapPin,
   Pencil,
   Save,
@@ -148,7 +149,13 @@ export function JobDetailView({ jobId }: { jobId: string }) {
           </Link>
         </Button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" asChild>
+            <Link href={`/emails?jobId=${encodeURIComponent(job.id)}`}>
+              <Mail className="h-3.5 w-3.5" />
+              Create Email
+            </Link>
+          </Button>
           {getSafeExternalUrl(job.jobUrl) && (
             <Button variant="outline" size="sm" asChild>
               <a href={getSafeExternalUrl(job.jobUrl)!} target="_blank" rel="noopener noreferrer">
@@ -288,11 +295,17 @@ export function JobDetailView({ jobId }: { jobId: string }) {
             </form>
           ) : (
             <div className="space-y-6">
-              <div className="grid gap-4 sm:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-4">
                 <div className="rounded-lg border border-border bg-[#111114] p-4">
                   <p className="text-xs text-muted-foreground">Employment Type</p>
                   <p className="mt-1 text-sm font-medium text-foreground">
                     {job.employmentType ?? "Not specified"}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-[#111114] p-4">
+                  <p className="text-xs text-muted-foreground">Work Mode</p>
+                  <p className="mt-1 text-sm font-medium text-foreground">
+                    {job.extractedDetails?.workMode || "Not specified"}
                   </p>
                 </div>
                 <div className="rounded-lg border border-border bg-[#111114] p-4">
@@ -308,6 +321,56 @@ export function JobDetailView({ jobId }: { jobId: string }) {
                   </p>
                 </div>
               </div>
+
+              {job.extractedDetails &&
+                (job.extractedDetails.requiredSkills.length > 0 ||
+                  job.extractedDetails.preferredSkills.length > 0 ||
+                  job.extractedDetails.applicationDeadline ||
+                  job.extractedDetails.recruiterContact) && (
+                  <div className="rounded-lg border border-border bg-[#111114] p-4 space-y-3 text-xs">
+                    {job.extractedDetails.requiredSkills.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="font-medium text-zinc-300">Extracted Required Skills</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {job.extractedDetails.requiredSkills.map((skill) => (
+                            <Badge key={skill} variant="secondary" className="text-[11px]">
+                              {skill}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {job.extractedDetails.preferredSkills.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="font-medium text-zinc-300">Preferred Skills</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {job.extractedDetails.preferredSkills.map((skill) => (
+                            <Badge key={skill} variant="outline" className="text-[11px]">
+                              {skill}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {job.extractedDetails.applicationDeadline && (
+                      <p className="text-zinc-300">
+                        <span className="text-muted-foreground">Deadline: </span>
+                        {job.extractedDetails.applicationDeadline}
+                      </p>
+                    )}
+                    {job.extractedDetails.recruiterContact?.email && (
+                      <p className="text-zinc-300">
+                        <span className="text-muted-foreground">Contact: </span>
+                        {[
+                          job.extractedDetails.recruiterContact.name,
+                          job.extractedDetails.recruiterContact.email,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    )}
+                  </div>
+                )}
 
               <div className="space-y-2">
                 <h3 className="text-sm font-semibold text-foreground">Job Description</h3>

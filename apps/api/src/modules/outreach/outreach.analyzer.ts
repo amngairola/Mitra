@@ -4,6 +4,7 @@ import type {
   OutreachRelevanceItemDTO,
   OutreachSelectedLinkDTO,
 } from "@applyflow/shared";
+import { extractJobDetailsFromText } from "../../utils/jobExtractor.js";
 import type { CareerContext } from "./outreach.types.js";
 
 const REQUIREMENT_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
@@ -49,9 +50,21 @@ export function extractJobRequirements(
 ): string[] {
   const haystack = `${roleTitle ?? ""}\n${description ?? ""}\n${customInstruction ?? ""}`;
   if (!haystack.trim()) return [];
-  return REQUIREMENT_PATTERNS.filter((item) => item.regex.test(haystack))
-    .map((item) => item.label)
-    .slice(0, 8);
+  const patternMatches = REQUIREMENT_PATTERNS.filter((item) => item.regex.test(haystack)).map(
+    (item) => item.label,
+  );
+  const extractedSkills = description ? extractJobDetailsFromText(description).requiredSkills : [];
+  const seen = new Set<string>();
+  const combined: string[] = [];
+  for (const label of [...patternMatches, ...extractedSkills]) {
+    const key = label.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      combined.push(label);
+    }
+    if (combined.length >= 12) break;
+  }
+  return combined;
 }
 
 function tokenizeKeywords(text: string): Set<string> {

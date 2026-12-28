@@ -16,6 +16,16 @@ for (const warning of oauthValidation.warnings) {
 }
 
 console.info(
+  `[startup.config] env=${env.NODE_ENV} renderDetected=${Boolean(process.env.RENDER)} hfConfigured=${Boolean(env.HF_TOKEN)} geminiConfigured=${Boolean(env.GEMINI_API_KEY)}`,
+);
+
+if (process.env.RENDER && env.NODE_ENV !== "production") {
+  console.warn(
+    "[startup.config] WARNING: Running on Render with NODE_ENV != 'production'. Set NODE_ENV=production in Render Environment Variables.",
+  );
+}
+
+console.info(
   `[startup.oauth] env=${env.NODE_ENV} gmailRedirectUri=${env.GMAIL_OAUTH_REDIRECT_URI || "(unset)"} valid=${oauthValidation.valid}`,
 );
 
