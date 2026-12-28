@@ -72,6 +72,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
       error: {
         code: err.code,
         message: err.message,
+        ...(err.requestId ? { requestId: err.requestId } : {}),
       },
     };
     res.status(err.statusCode).json(response);

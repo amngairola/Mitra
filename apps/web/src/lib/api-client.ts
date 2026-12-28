@@ -3,13 +3,21 @@ import type { ApiErrorResponse } from "@applyflow/shared";
 export class ApiClientError extends Error {
   public readonly status: number;
   public readonly code: string;
+  public readonly requestId?: string;
   public readonly details?: unknown;
 
-  constructor(status: number, code: string, message: string, details?: unknown) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: unknown,
+    requestId?: string,
+  ) {
     super(message);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
+    this.requestId = requestId;
     this.details = details;
   }
 }
@@ -125,6 +133,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       errorObj?.code ?? (response.status >= 500 ? "SERVER_ERROR" : "HTTP_ERROR"),
       errorObj?.message ?? fallbackMessage,
       rawError,
+      typeof errorObj?.requestId === "string" ? errorObj.requestId : undefined,
     );
   }
 

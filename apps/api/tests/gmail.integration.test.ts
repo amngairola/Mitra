@@ -2,7 +2,9 @@ import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import {
+  buildRawMimeMessage,
   classifyOAuthRefreshError,
+  parseGmailApiError,
   type GmailOAuthAdapter,
   type GmailOAuthConfig,
 } from "../src/modules/gmail/gmail.service.js";
@@ -41,7 +43,8 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
   let exchangeRefreshTokenToReturn: string | null;
   let exchangeScopeToReturn: string;
   let refreshDelayMs: number;
-  let draftErrorToThrowOnce: AppError | null;
+  let draftErrorToThrowOnce: unknown;
+  let listRecentDraftsResult: Array<{ draftId: string; subject: string | null }>;
   let sendErrorToThrowOnce: AppError | null;
   let app: ReturnType<typeof createApp>;
 
@@ -100,6 +103,9 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
       draftsCreated.push({ accessToken, raw });
       return { draftId: `draft-${draftsCreated.length}` };
     },
+    async listRecentDrafts() {
+      return listRecentDraftsResult;
+    },
     async sendMessage(accessToken, raw) {
       if (sendErrorToThrowOnce) {
         const err = sendErrorToThrowOnce;
@@ -127,6 +133,7 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
       "openid email https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send";
     refreshDelayMs = 0;
     draftErrorToThrowOnce = null;
+    listRecentDraftsResult = [];
     sendErrorToThrowOnce = null;
     expiresAtOnExchange = new Date(Date.now() + 3600_000);
 
@@ -751,5 +758,206 @@ Infrastructure: Docker, Git, CI/CD, Vercel, Render
     const disconnectedStatus = await request(app).get("/api/gmail/status").set(alice.auth);
     expect(disconnectedStatus.body.connected).toBe(false);
     expect(disconnectedStatus.body.needsReconnect).toBe(false);
+  });
+
+  it("constructs RFC 2822 Base64URL MIME for multiple recipients, CC/BCC, and long Unicode subjects/bodies, and validates inputs", async () => {
+    const unicodeSubject = "Application: Full-Stack Engineer — नमस्ते 🚀".repeat(2);
+    const unicodeBody = "Hello team,\n\nI built Collabb — a real-time editor with Prisma & PostgreSQL ✨.\nBest,\nAman";
+
+    const rawBase64Url = buildRawMimeMessage({
+      from: "alice@example.com",
+      to: "hr@example.com, lead@example.com",
+      cc: ["cc1@example.com", "cc2@example.com"],
+      bcc: ["bcc@example.com"],
+      subject: unicodeSubject,
+      textBody: unicodeBody,
+    });
+
+    // Strict Base64URL format (no +, /, or = padding)
+    expect(rawBase64Url).not.toMatch(/[+/=]/);
+
+    const normalizedB64 = rawBase64Url.replace(/-/g, "+").replace(/_/g, "/");
+    const decodedMime = Buffer.from(normalizedB64, "base64").toString("utf8");
+    const [rawHeaders, rawBody] = decodedMime.split("\r\n\r\n");
+
+    expect(rawHeaders).toContain("From: alice@example.com");
+    expect(rawHeaders).toContain("To: hr@example.com, lead@example.com");
+    expect(rawHeaders).toContain("Cc: cc1@example.com, cc2@example.com");
+    expect(rawHeaders).toContain("Bcc: bcc@example.com");
+    expect(rawHeaders).toContain("MIME-Version: 1.0");
+    expect(rawHeaders).toContain('Content-Type: text/plain; charset="UTF-8"');
+    expect(rawHeaders).toContain("Content-Transfer-Encoding: base64");
+
+    // Every RFC 2047 encoded-word stays <= 75 chars
+    const encodedWords = rawHeaders!.match(/=\?UTF-8\?B\?[^?]+\?=/g) ?? [];
+    expect(encodedWords.length).toBeGreaterThanOrEqual(2);
+    for (const ew of encodedWords) {
+      expect(ew.length).toBeLessThanOrEqual(75);
+    }
+
+    const decodedBody = Buffer.from(rawBody!.replace(/\r\n/g, ""), "base64").toString("utf8");
+    expect(decodedBody).toContain("\r\n\r\n");
+    expect(decodedBody.replace(/\r\n/g, "\n")).toBe(unicodeBody);
+
+    // Route-level validation for invalid recipient, empty subject/body, and valid multi-recipient draft
+    const alice = await registerUser("mime@example.com", "Alice");
+    await connectAliceGmail(alice.auth);
+
+    const invalidTo = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "not-an-email",
+      subject: "Subject",
+      body: "Body text",
+    });
+    expect(invalidTo.status).toBe(400);
+    expect(invalidTo.body.error.code).toBe("VALIDATION_ERROR");
+
+    const emptySubject = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@example.com",
+      subject: "   ",
+      body: "Body text",
+    });
+    expect(emptySubject.status).toBe(400);
+
+    const emptyBody = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@example.com",
+      subject: "Valid Subject",
+      body: "   ",
+    });
+    expect(emptyBody.status).toBe(400);
+
+    const validMulti = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@example.com, eng@example.com",
+      cc: ["cc1@example.com"],
+      bcc: ["bcc1@example.com"],
+      subject: unicodeSubject,
+      body: unicodeBody,
+    });
+    expect(validMulti.status).toBe(201);
+    expect(validMulti.body.draftId).toBe("draft-1");
+    expect(typeof validMulti.body.requestId).toBe("string");
+  });
+
+  it("classifies Gmail 400, 401, 403, 429, and 5xx errors with requestId correlation and prevents duplicate drafts after ambiguous timeouts", async () => {
+    // Unit checks on parseGmailApiError
+    expect(
+      parseGmailApiError(
+        400,
+        JSON.stringify({ error: { code: 400, message: "Invalid To header", errors: [{ reason: "invalidArgument" }] } }),
+      ),
+    ).toMatchObject({ statusCode: 400, code: "GMAIL_INVALID_RECIPIENT" });
+
+    expect(
+      parseGmailApiError(
+        400,
+        JSON.stringify({ error: { code: 400, message: "Invalid raw message", errors: [{ reason: "invalidArgument" }] } }),
+      ),
+    ).toMatchObject({ statusCode: 400, code: "GMAIL_BAD_REQUEST" });
+
+    expect(
+      parseGmailApiError(
+        400,
+        JSON.stringify({ error: { code: 400, message: "Mail service not enabled", errors: [{ reason: "failedPrecondition" }] } }),
+      ),
+    ).toMatchObject({ statusCode: 400, code: "GMAIL_ACCOUNT_UNSUPPORTED" });
+
+    expect(
+      parseGmailApiError(
+        403,
+        JSON.stringify({ error: { status: "PERMISSION_DENIED", details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } }),
+      ),
+    ).toMatchObject({ statusCode: 403, code: "GMAIL_MISSING_SCOPE" });
+
+    expect(
+      parseGmailApiError(
+        403,
+        JSON.stringify({ error: { message: "Gmail API has not been used", errors: [{ reason: "accessNotConfigured" }] } }),
+      ),
+    ).toMatchObject({ statusCode: 503, code: "GMAIL_API_DISABLED" });
+
+    expect(
+      parseGmailApiError(
+        403,
+        JSON.stringify({ error: { errors: [{ reason: "rateLimitExceeded" }] } }),
+      ),
+    ).toMatchObject({ statusCode: 429, code: "GMAIL_RATE_LIMITED" });
+
+    expect(parseGmailApiError(429, "{}")).toMatchObject({
+      statusCode: 429,
+      code: "GMAIL_RATE_LIMITED",
+    });
+
+    expect(parseGmailApiError(503, "{}")).toMatchObject({
+      statusCode: 503,
+      code: "GMAIL_TEMPORARILY_UNAVAILABLE",
+    });
+
+    // Integration flow against POST /api/gmail/drafts
+    const alice = await registerUser("draft-errors@example.com", "Alice");
+    await connectAliceGmail(alice.auth);
+
+    // 1. 400 invalid argument returns 400 (NOT 502) + requestId + does NOT mark needsReconnect
+    draftErrorToThrowOnce = parseGmailApiError(
+      400,
+      JSON.stringify({ error: { message: "Bad header", errors: [{ reason: "invalidArgument" }] } }),
+    );
+    const badReq = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@example.com",
+      subject: "Draft Test",
+      body: "Body text",
+    });
+    expect(badReq.status).toBe(400);
+    expect(badReq.body.error.code).toBe("GMAIL_BAD_REQUEST");
+    expect(typeof badReq.body.error.requestId).toBe("string");
+
+    // 2. 429 rate limit returns 429 + preserves connected status
+    draftErrorToThrowOnce = parseGmailApiError(429, "{}");
+    const rateRes = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@example.com",
+      subject: "Draft Test",
+      body: "Body text",
+    });
+    expect(rateRes.status).toBe(429);
+    expect(rateRes.body.error.code).toBe("GMAIL_RATE_LIMITED");
+    expect((await request(app).get("/api/gmail/status").set(alice.auth)).body.needsReconnect).toBe(false);
+
+    // 3. Network timeout (ambiguous outcome where Gmail actually created draft-upstream-timeout)
+    //    Retrying with the same idempotencyKey recovers existing draft instead of creating a duplicate.
+    const timeoutErr = Object.assign(new Error("The operation timed out"), { name: "TimeoutError" });
+    draftErrorToThrowOnce = timeoutErr;
+    listRecentDraftsResult = [{ draftId: "draft-upstream-timeout", subject: "Ambiguous Timeout Subject" }];
+
+    const timedOutRes = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@example.com",
+      subject: "Ambiguous Timeout Subject",
+      body: "Body text for timeout test",
+      idempotencyKey: "draft-idem-timeout-001",
+    });
+    expect(timedOutRes.status).toBe(503);
+    expect(timedOutRes.body.error.code).toBe("GMAIL_TEMPORARILY_UNAVAILABLE");
+    expect(typeof timedOutRes.body.error.requestId).toBe("string");
+    expect(draftsCreated).toHaveLength(0);
+
+    const retryRes = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@example.com",
+      subject: "Ambiguous Timeout Subject",
+      body: "Body text for timeout test",
+      idempotencyKey: "draft-idem-timeout-001",
+    });
+    expect(retryRes.status).toBe(201);
+    expect(retryRes.body.draftId).toBe("draft-upstream-timeout");
+    expect(retryRes.body.deduplicated).toBe(true);
+    expect(draftsCreated).toHaveLength(0);
+
+    // 4. Subsequent retry after confirmed log also returns deduplicated draft without hitting createDraft
+    const thirdRes = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@example.com",
+      subject: "Ambiguous Timeout Subject",
+      body: "Body text for timeout test",
+      idempotencyKey: "draft-idem-timeout-001",
+    });
+    expect(thirdRes.status).toBe(201);
+    expect(thirdRes.body.draftId).toBe("draft-upstream-timeout");
+    expect(thirdRes.body.deduplicated).toBe(true);
+    expect(draftsCreated).toHaveLength(0);
   });
 });

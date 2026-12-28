@@ -52,6 +52,10 @@ export interface GmailOAuthAdapter {
   exchangeCode(code: string): Promise<ExchangedGmailTokens>;
   refreshAccessToken(refreshToken: string): Promise<RefreshedGmailTokens>;
   createDraft(accessToken: string, rawMimeBase64Url: string): Promise<{ draftId: string }>;
+  listRecentDrafts?(
+    accessToken: string,
+    maxResults?: number,
+  ): Promise<Array<{ draftId: string; subject: string | null }>>;
   sendMessage(
     accessToken: string,
     rawMimeBase64Url: string,
@@ -63,10 +67,49 @@ function sanitizeHeader(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
 }
 
+function formatAddressList(raw: string | string[]): string {
+  const list = Array.isArray(raw) ? raw : raw.split(",");
+  return list
+    .map((entry) => sanitizeHeader(entry))
+    .filter(Boolean)
+    .join(", ");
+}
+
+function wrapBase64Lines(b64: string, width = 76): string {
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += width) {
+    lines.push(b64.slice(i, i + width));
+  }
+  return lines.join("\r\n");
+}
+
+function normalizeCrlf(value: string): string {
+  return value.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, "\r\n");
+}
+
 function encodeSubjectHeader(subject: string): string {
   const clean = sanitizeHeader(subject);
   if (/^[\x20-\x7e]*$/.test(clean)) return clean;
-  return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
+
+  // Split by Unicode codepoint into <=45 UTF-8 byte segments so each RFC 2047 encoded-word stays <=75 chars.
+  const chunks: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+  for (const ch of clean) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (current && currentBytes + chBytes > 45) {
+      chunks.push(`=?UTF-8?B?${Buffer.from(current, "utf8").toString("base64")}?=`);
+      current = ch;
+      currentBytes = chBytes;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current) {
+    chunks.push(`=?UTF-8?B?${Buffer.from(current, "utf8").toString("base64")}?=`);
+  }
+  return chunks.join("\r\n ");
 }
 
 export function deriveGmailStateSecret(baseSecret: string): string {
@@ -76,7 +119,7 @@ export function deriveGmailStateSecret(baseSecret: string): string {
     .digest("hex");
 }
 
-function safeDecryptSecret(ciphertext: string, key: string): string {
+function safeDecryptSecret(ciphertext: string, key: string, requestId?: string): string {
   try {
     return decryptSecret(ciphertext, key);
   } catch {
@@ -84,13 +127,14 @@ function safeDecryptSecret(ciphertext: string, key: string): string {
       401,
       "GMAIL_RECONNECT_REQUIRED",
       "Your Gmail authorization could not be verified. Please reconnect Gmail in Settings.",
+      { requestId },
     );
   }
 }
 
-function buildRawMimeMessage(input: {
+export function buildRawMimeMessage(input: {
   from: string;
-  to: string;
+  to: string | string[];
   cc?: string[];
   bcc?: string[];
   subject: string;
@@ -98,14 +142,31 @@ function buildRawMimeMessage(input: {
   htmlBody?: string;
 }): string {
   const from = sanitizeHeader(input.from);
-  const to = sanitizeHeader(input.to);
-  const ccHeader = input.cc?.length ? `Cc: ${input.cc.map(sanitizeHeader).join(", ")}` : null;
-  const bccHeader = input.bcc?.length ? `Bcc: ${input.bcc.map(sanitizeHeader).join(", ")}` : null;
-  const subject = encodeSubjectHeader(input.subject);
+  const to = formatAddressList(input.to);
+  const subjectClean = sanitizeHeader(input.subject);
+  const normalizedText = normalizeCrlf(input.textBody);
+
+  if (!from || !to || !subjectClean || !normalizedText.trim()) {
+    throw new AppError(
+      400,
+      "GMAIL_BAD_REQUEST",
+      "Email sender, recipient, subject, and body are required.",
+    );
+  }
+
+  const ccFormatted = input.cc?.length ? formatAddressList(input.cc) : "";
+  const bccFormatted = input.bcc?.length ? formatAddressList(input.bcc) : "";
+  const ccHeader = ccFormatted ? `Cc: ${ccFormatted}` : null;
+  const bccHeader = bccFormatted ? `Bcc: ${bccFormatted}` : null;
+  const subject = encodeSubjectHeader(subjectClean);
+
+  const encodedTextBody = wrapBase64Lines(Buffer.from(normalizedText, "utf8").toString("base64"));
 
   let mime: string;
   if (input.htmlBody && input.htmlBody.trim()) {
     const boundary = `mitraa_${crypto.randomBytes(12).toString("hex")}`;
+    const normalizedHtml = normalizeCrlf(input.htmlBody);
+    const encodedHtmlBody = wrapBase64Lines(Buffer.from(normalizedHtml, "utf8").toString("base64"));
     mime = [
       `From: ${from}`,
       `To: ${to}`,
@@ -117,15 +178,15 @@ function buildRawMimeMessage(input: {
       "",
       `--${boundary}`,
       'Content-Type: text/plain; charset="UTF-8"',
-      "Content-Transfer-Encoding: 8bit",
+      "Content-Transfer-Encoding: base64",
       "",
-      input.textBody,
+      encodedTextBody,
       "",
       `--${boundary}`,
       'Content-Type: text/html; charset="UTF-8"',
-      "Content-Transfer-Encoding: 8bit",
+      "Content-Transfer-Encoding: base64",
       "",
-      input.htmlBody,
+      encodedHtmlBody,
       "",
       `--${boundary}--`,
     ].join("\r\n");
@@ -138,9 +199,9 @@ function buildRawMimeMessage(input: {
       `Subject: ${subject}`,
       "MIME-Version: 1.0",
       'Content-Type: text/plain; charset="UTF-8"',
-      "Content-Transfer-Encoding: 8bit",
+      "Content-Transfer-Encoding: base64",
       "",
-      input.textBody,
+      encodedTextBody,
     ].join("\r\n");
   }
 
@@ -286,37 +347,164 @@ export function classifyOAuthRefreshError(error: unknown): AppError {
   );
 }
 
-function parseGmailApiError(status: number, bodyText: string): AppError {
+interface ParsedGoogleApiErrorBody {
+  googleStatus: string;
+  reason: string;
+  message: string;
+}
+
+function extractGoogleErrorMetadata(bodyText: string): ParsedGoogleApiErrorBody {
+  if (!bodyText.trim()) {
+    return { googleStatus: "", reason: "", message: "" };
+  }
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      error?:
+        | string
+        | {
+            status?: unknown;
+            message?: unknown;
+            errors?: Array<{ reason?: unknown; message?: unknown }>;
+            details?: Array<{ reason?: unknown }>;
+          };
+      error_description?: unknown;
+    };
+    if (typeof parsed.error === "string") {
+      return {
+        googleStatus: parsed.error,
+        reason: parsed.error,
+        message: typeof parsed.error_description === "string" ? parsed.error_description : "",
+      };
+    }
+    const errObj = parsed.error;
+    if (!errObj) return { googleStatus: "", reason: "", message: "" };
+    const reasonFromErrors =
+      Array.isArray(errObj.errors) && typeof errObj.errors[0]?.reason === "string"
+        ? errObj.errors[0].reason
+        : "";
+    const reasonFromDetails = Array.isArray(errObj.details)
+      ? errObj.details.find((d) => typeof d?.reason === "string")?.reason ?? ""
+      : "";
+    return {
+      googleStatus: typeof errObj.status === "string" ? errObj.status : "",
+      reason: String(reasonFromDetails || reasonFromErrors || ""),
+      message: typeof errObj.message === "string" ? errObj.message : "",
+    };
+  } catch {
+    return { googleStatus: "", reason: "", message: bodyText.slice(0, 120) };
+  }
+}
+
+export function parseGmailApiError(
+  status: number,
+  bodyText: string,
+  options?: { operation?: string; requestId?: string },
+): AppError {
+  const meta = extractGoogleErrorMetadata(bodyText);
+  const combined = `${meta.googleStatus} ${meta.reason} ${meta.message} ${bodyText}`.toLowerCase();
+  const safeReason = (meta.reason || meta.googleStatus || "unknown").replace(/\s+/g, "_");
+  const requestId = options?.requestId;
+
+  console.error(
+    `[gmail.api] requestId=${requestId ?? "none"} op=${options?.operation ?? "request"} httpStatus=${status} reason=${safeReason} googleStatus=${meta.googleStatus || "none"}`,
+  );
+
+  if (status === 401 || /\binvalid_grant\b|invalid credentials|unauthenticated/i.test(combined)) {
+    return new AppError(
+      401,
+      "GMAIL_RECONNECT_REQUIRED",
+      "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings.",
+      { requestId },
+    );
+  }
+
   if (
     status === 403 &&
-    /insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient_scope|Request had insufficient authentication scopes/i.test(
-      bodyText,
+    /insufficientpermissions|access_token_scope_insufficient|insufficient_scope|insufficient authentication scopes/i.test(
+      combined,
     )
   ) {
     return new AppError(
       403,
       "GMAIL_MISSING_SCOPE",
-      "Your Gmail connection does not have the required permissions. Please reconnect Gmail in Settings.",
+      "Your Gmail connection does not have permission to compose or send emails. Please reconnect Gmail in Settings.",
+      { requestId },
     );
   }
-  if (/invalid_grant/i.test(bodyText) || status === 401) {
+
+  if (
+    status === 429 ||
+    (status === 403 &&
+      /ratelimitexceeded|userratelimitexceeded|dailylimitexceeded|quotaexceeded/i.test(combined))
+  ) {
     return new AppError(
-      401,
-      "GMAIL_RECONNECT_REQUIRED",
-      "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings.",
+      429,
+      "GMAIL_RATE_LIMITED",
+      "Gmail rate limit or quota reached. Please wait a moment and try again.",
+      { requestId },
     );
   }
-  if (status === 429 || status >= 500) {
+
+  if (
+    status === 403 &&
+    /accessnotconfigured|service_disabled|gmail api has not been used/i.test(combined)
+  ) {
     return new AppError(
       503,
-      "GMAIL_TEMPORARILY_UNAVAILABLE",
-      "Gmail is temporarily unavailable right now. Please try again in a moment.",
+      "GMAIL_API_DISABLED",
+      "Gmail integration service is not enabled yet. Please try again later.",
+      { requestId },
     );
   }
+
+  if (status === 403) {
+    return new AppError(
+      403,
+      "GMAIL_PERMISSION_DENIED",
+      "Gmail denied permission for this request. Reconnecting your Gmail account or checking account access may help.",
+      { requestId },
+    );
+  }
+
+  if (status === 400) {
+    if (/mail service not enabled|failedprecondition/i.test(combined)) {
+      return new AppError(
+        400,
+        "GMAIL_ACCOUNT_UNSUPPORTED",
+        "This Google account does not have an active Gmail inbox.",
+        { requestId },
+      );
+    }
+    if (/recipient|invalid to|invalid cc|invalid bcc|invalid header|address/i.test(combined)) {
+      return new AppError(
+        400,
+        "GMAIL_INVALID_RECIPIENT",
+        "Gmail rejected one or more recipient addresses. Check To, CC, and BCC and try again.",
+        { requestId },
+      );
+    }
+    return new AppError(
+      400,
+      "GMAIL_BAD_REQUEST",
+      "Gmail could not process this email request. Check the recipient, subject, and message content.",
+      { requestId },
+    );
+  }
+
+  if (status >= 500) {
+    return new AppError(
+      status === 502 ? 502 : 503,
+      "GMAIL_TEMPORARILY_UNAVAILABLE",
+      "Gmail is temporarily unavailable right now. Your connection is still active — please retry in a moment.",
+      { requestId },
+    );
+  }
+
   return new AppError(
     502,
     "GMAIL_API_ERROR",
-    "Gmail rejected the request. Please verify the recipient address and try again.",
+    "Unable to complete the Gmail request right now. Please try again.",
+    { requestId },
   );
 }
 
@@ -434,7 +622,7 @@ export function createDefaultGmailOAuthAdapter(config: GmailOAuthConfig): GmailO
 
       if (!response.ok) {
         const text = await response.text().catch(() => "");
-        throw parseGmailApiError(response.status, text);
+        throw parseGmailApiError(response.status, text, { operation: "create_draft" });
       }
 
       const data = (await response.json()) as { id?: string };
@@ -442,6 +630,58 @@ export function createDefaultGmailOAuthAdapter(config: GmailOAuthConfig): GmailO
         throw new AppError(502, "GMAIL_API_ERROR", "Gmail did not confirm draft creation");
       }
       return { draftId: data.id };
+    },
+
+    async listRecentDrafts(
+      accessToken: string,
+      maxResults = 10,
+    ): Promise<Array<{ draftId: string; subject: string | null }>> {
+      let listRes: Response;
+      try {
+        listRes = await fetch(
+          `https://gmail.googleapis.com/gmail/v1/users/me/drafts?maxResults=${Math.min(Math.max(maxResults, 1), 20)}`,
+          {
+            method: "GET",
+            signal: AbortSignal.timeout(10_000),
+            headers: { Authorization: `Bearer ${accessToken}` },
+          },
+        );
+      } catch (error) {
+        throw classifyOAuthRefreshError(error);
+      }
+
+      if (!listRes.ok) {
+        const text = await listRes.text().catch(() => "");
+        throw parseGmailApiError(listRes.status, text, { operation: "list_drafts" });
+      }
+
+      const listData = (await listRes.json()) as { drafts?: Array<{ id?: string }> };
+      const draftIds = (listData.drafts ?? []).map((d) => d.id).filter((id): id is string => Boolean(id));
+      const results: Array<{ draftId: string; subject: string | null }> = [];
+
+      for (const draftId of draftIds.slice(0, 10)) {
+        try {
+          const detailRes = await fetch(
+            `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${encodeURIComponent(draftId)}?format=metadata&metadataHeaders=Subject`,
+            {
+              method: "GET",
+              signal: AbortSignal.timeout(8_000),
+              headers: { Authorization: `Bearer ${accessToken}` },
+            },
+          );
+          if (!detailRes.ok) continue;
+          const detail = (await detailRes.json()) as {
+            message?: { payload?: { headers?: Array<{ name?: string; value?: string }> } };
+          };
+          const subjectHeader = detail.message?.payload?.headers?.find(
+            (h) => h.name?.toLowerCase() === "subject",
+          )?.value;
+          results.push({ draftId, subject: subjectHeader ?? null });
+        } catch {
+          // Skip transient detail read error for individual drafts.
+        }
+      }
+      return results;
     },
 
     async sendMessage(
@@ -465,7 +705,7 @@ export function createDefaultGmailOAuthAdapter(config: GmailOAuthConfig): GmailO
 
       if (!response.ok) {
         const text = await response.text().catch(() => "");
-        throw parseGmailApiError(response.status, text);
+        throw parseGmailApiError(response.status, text, { operation: "send_message" });
       }
 
       const data = (await response.json()) as { id?: string; threadId?: string };
@@ -493,6 +733,8 @@ export class GmailService {
     Promise<{ connection: GmailConnectionEntity; accessToken: string }>
   >();
   private readonly reconnectRequiredReasons = new Map<string, string>();
+  private readonly inFlightDrafts = new Map<string, Promise<GmailDraftResponse>>();
+  private readonly ambiguousDraftKeys = new Map<string, { subject: string }>();
   private readonly inFlightSends = new Map<string, Promise<GmailSendResponse>>();
 
   constructor(
@@ -826,43 +1068,184 @@ export class GmailService {
     }
   }
 
+  private attachRequestId(error: unknown, requestId: string): AppError {
+    if (error instanceof AppError) {
+      return error.requestId === requestId
+        ? error
+        : new AppError(error.statusCode, error.code, error.message, { requestId });
+    }
+    const classified = classifyOAuthRefreshError(error);
+    return new AppError(classified.statusCode, classified.code, classified.message, { requestId });
+  }
+
   async createDraft(userId: string, input: CreateGmailDraftRequest): Promise<GmailDraftResponse> {
     await this.assertNotDemoUser(userId);
     const verifiedJobId = await this.verifyOwnedJobId(userId, input.jobId);
+    const requestId = crypto.randomUUID().slice(0, 12);
 
-    const { connection, result } = await this.executeWithAccessTokenRetry(
-      userId,
-      GMAIL_COMPOSE_SCOPE,
-      ({ connection: activeConn, accessToken }) => {
-        const rawMime = buildRawMimeMessage({
-          from: activeConn.gmailEmail,
-          to: input.to,
-          cc: input.cc,
-          bcc: input.bcc,
-          subject: input.subject,
-          textBody: input.body,
-          htmlBody: input.htmlBody,
+    const effectiveKey =
+      input.idempotencyKey?.trim() ||
+      crypto
+        .createHash("sha256")
+        .update(`${input.to}|${(input.cc ?? []).join(",")}|${(input.bcc ?? []).join(",")}|${input.subject}|${input.body}`)
+        .digest("hex")
+        .slice(0, 24);
+    const flightKey = `${userId}:${effectiveKey}`;
+
+    const inFlight = this.inFlightDrafts.get(flightKey);
+    if (inFlight) {
+      const firstResult = await inFlight;
+      return { ...firstResult, deduplicated: true, requestId };
+    }
+
+    if (input.idempotencyKey) {
+      const existingLog = await this.repo.findLogByIdempotencyKey(userId, input.idempotencyKey);
+      if (existingLog && existingLog.action === "DRAFT" && existingLog.gmailDraftId) {
+        const connection = await this.repo.findByUserId(userId);
+        return {
+          draftId: existingLog.gmailDraftId,
+          gmailEmail: connection?.gmailEmail ?? "",
+          createdAt: existingLog.createdAt.toISOString(),
+          deduplicated: true,
+          requestId,
+        };
+      }
+    }
+
+    const task = (async (): Promise<GmailDraftResponse> => {
+      let connection: GmailConnectionEntity;
+      let result: { draftId: string };
+
+      const priorAmbiguous = this.ambiguousDraftKeys.get(flightKey);
+      if (priorAmbiguous) {
+        if (!this.oauthAdapter.listRecentDrafts) {
+          throw new AppError(
+            503,
+            "GMAIL_DRAFT_STATUS_UNKNOWN",
+            "Previous draft attempt timed out before confirmation. Please check your Gmail Drafts folder before retrying.",
+            { requestId },
+          );
+        }
+
+        const verified = await this.executeWithAccessTokenRetry(
+          userId,
+          GMAIL_COMPOSE_SCOPE,
+          async ({ connection: activeConn, accessToken }) => {
+            const drafts = await this.oauthAdapter.listRecentDrafts!(accessToken, 10);
+            const expectedSubject = sanitizeHeader(priorAmbiguous.subject);
+            const matched = drafts.find(
+              (d) => d.subject !== null && sanitizeHeader(d.subject) === expectedSubject,
+            );
+            return { activeConn, matched };
+          },
+        ).catch((err) => {
+          throw this.attachRequestId(err, requestId);
         });
-        return this.oauthAdapter.createDraft(accessToken, rawMime);
-      },
-    );
 
-    const log = await this.repo.createLog({
-      userId,
-      jobId: verifiedJobId,
-      action: "DRAFT",
-      gmailDraftId: result.draftId,
-      recipientEmail: input.to,
-      cc: input.cc ?? [],
-      bcc: input.bcc ?? [],
-      subject: input.subject,
-    });
+        if (verified.result.matched) {
+          this.ambiguousDraftKeys.delete(flightKey);
+          const log = await this.repo.createLog({
+            userId,
+            jobId: verifiedJobId,
+            action: "DRAFT",
+            idempotencyKey: input.idempotencyKey ?? null,
+            gmailDraftId: verified.result.matched.draftId,
+            recipientEmail: input.to,
+            cc: input.cc ?? [],
+            bcc: input.bcc ?? [],
+            subject: input.subject,
+          });
+          console.info(
+            `[gmail.draft] requestId=${requestId} outcome=recovered_existing_draft draftId=${verified.result.matched.draftId}`,
+          );
+          return {
+            draftId: verified.result.matched.draftId,
+            gmailEmail: verified.connection.gmailEmail,
+            createdAt: log.createdAt.toISOString(),
+            deduplicated: true,
+            requestId,
+          };
+        }
+      }
 
-    return {
-      draftId: result.draftId,
-      gmailEmail: connection.gmailEmail,
-      createdAt: log.createdAt.toISOString(),
-    };
+      try {
+        const executed = await this.executeWithAccessTokenRetry(
+          userId,
+          GMAIL_COMPOSE_SCOPE,
+          ({ connection: activeConn, accessToken }) => {
+            const rawMime = buildRawMimeMessage({
+              from: activeConn.gmailEmail,
+              to: input.to,
+              cc: input.cc,
+              bcc: input.bcc,
+              subject: input.subject,
+              textBody: input.body,
+              htmlBody: input.htmlBody,
+            });
+            return this.oauthAdapter.createDraft(accessToken, rawMime);
+          },
+        );
+        connection = executed.connection;
+        result = executed.result;
+        this.ambiguousDraftKeys.delete(flightKey);
+      } catch (rawErr) {
+        const errWithId = this.attachRequestId(rawErr, requestId);
+        console.error(
+          `[gmail.draft] requestId=${requestId} outcome=error code=${errWithId.code} status=${errWithId.statusCode}`,
+        );
+        if (
+          errWithId.code === "GMAIL_TEMPORARILY_UNAVAILABLE" ||
+          errWithId.code === "GMAIL_API_ERROR"
+        ) {
+          this.ambiguousDraftKeys.set(flightKey, { subject: input.subject });
+        }
+        throw errWithId;
+      }
+
+      console.info(
+        `[gmail.draft] requestId=${requestId} outcome=created draftId=${result.draftId}`,
+      );
+
+      try {
+        const log = await this.repo.createLog({
+          userId,
+          jobId: verifiedJobId,
+          action: "DRAFT",
+          idempotencyKey: input.idempotencyKey ?? null,
+          gmailDraftId: result.draftId,
+          recipientEmail: input.to,
+          cc: input.cc ?? [],
+          bcc: input.bcc ?? [],
+          subject: input.subject,
+        });
+
+        return {
+          draftId: result.draftId,
+          gmailEmail: connection.gmailEmail,
+          createdAt: log.createdAt.toISOString(),
+          requestId,
+        };
+      } catch (err) {
+        if (input.idempotencyKey && err instanceof AppError && err.code === "CONFLICT") {
+          const raceLog = await this.repo.findLogByIdempotencyKey(userId, input.idempotencyKey);
+          return {
+            draftId: raceLog?.gmailDraftId ?? result.draftId,
+            gmailEmail: connection.gmailEmail,
+            createdAt: (raceLog?.createdAt ?? new Date()).toISOString(),
+            deduplicated: true,
+            requestId,
+          };
+        }
+        throw err;
+      }
+    })();
+
+    this.inFlightDrafts.set(flightKey, task);
+    try {
+      return await task;
+    } finally {
+      this.inFlightDrafts.delete(flightKey);
+    }
   }
 
   async sendEmail(userId: string, input: SendGmailEmailRequest): Promise<GmailSendResponse> {
@@ -952,6 +1335,11 @@ export class GmailService {
   async disconnect(userId: string): Promise<void> {
     this.reconnectRequiredReasons.delete(userId);
     this.inFlightRefreshes.delete(userId);
+    for (const key of this.ambiguousDraftKeys.keys()) {
+      if (key.startsWith(`${userId}:`)) {
+        this.ambiguousDraftKeys.delete(key);
+      }
+    }
     const existing = await this.repo.findByUserId(userId);
     if (!existing) return;
 

@@ -139,8 +139,13 @@ export function OutreachWorkspace() {
     variant: "success" | "destructive";
     title: string;
     message: string;
+    retryDraft?: boolean;
   } | null>(null);
   const sendKeyRef = useRef<string>(createIdempotencyKey());
+  const draftKeyRef = useRef<{ signature: string; key: string }>({
+    signature: "",
+    key: createIdempotencyKey(),
+  });
 
   useEffect(() => {
     if (!selectedContactId && contacts.length > 0 && contacts[0]) {
@@ -334,25 +339,48 @@ export function OutreachWorkspace() {
       return;
     }
     setDeliveryFeedback(null);
+    const sig = JSON.stringify({
+      to: selectedContact.email,
+      subject: emailSubject,
+      body: emailBody,
+    });
+    if (draftKeyRef.current.signature !== sig) {
+      draftKeyRef.current = { signature: sig, key: createIdempotencyKey() };
+    }
     try {
       const result = await createGmailDraft.mutateAsync({
         to: selectedContact.email,
         subject: emailSubject,
         body: emailBody,
+        idempotencyKey: draftKeyRef.current.key,
       });
+      draftKeyRef.current = { signature: "", key: createIdempotencyKey() };
       setDeliveryFeedback({
         variant: "success",
-        title: "Draft saved to Gmail",
+        title: result.deduplicated ? "Draft already saved to Gmail" : "Draft saved to Gmail",
         message: `Draft saved in ${result.gmailEmail}.`,
       });
-      toast.success("Draft saved to Gmail.");
+      toast.success(
+        result.deduplicated ? "Existing Gmail draft confirmed." : "Draft saved to Gmail.",
+      );
     } catch (error) {
-      const message =
+      const baseMessage =
         error instanceof ApiClientError ? error.message : "Failed to save draft to Gmail.";
+      const message =
+        error instanceof ApiClientError && error.requestId
+          ? `${baseMessage} (Ref: ${error.requestId})`
+          : baseMessage;
+      const recoverable =
+        error instanceof ApiClientError &&
+        (error.status >= 500 ||
+          error.status === 429 ||
+          error.code === "GMAIL_TEMPORARILY_UNAVAILABLE" ||
+          error.code === "GMAIL_DRAFT_STATUS_UNKNOWN");
       setDeliveryFeedback({
         variant: "destructive",
         title: "Could not save Gmail draft",
         message,
+        retryDraft: recoverable,
       });
       toast.error(message);
       if (
@@ -504,9 +532,28 @@ export function OutreachWorkspace() {
           ) : (
             <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400" />
           )}
-          <div>
-            <AlertTitle>{deliveryFeedback.title}</AlertTitle>
-            <AlertDescription>{deliveryFeedback.message}</AlertDescription>
+          <div className="flex flex-1 flex-wrap items-center justify-between gap-3">
+            <div>
+              <AlertTitle>{deliveryFeedback.title}</AlertTitle>
+              <AlertDescription>{deliveryFeedback.message}</AlertDescription>
+            </div>
+            {deliveryFeedback.retryDraft && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
+                disabled={createGmailDraft.isPending}
+                onClick={() => void handleSaveDraft()}
+              >
+                {createGmailDraft.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Retry Save Draft
+              </Button>
+            )}
           </div>
         </Alert>
       )}

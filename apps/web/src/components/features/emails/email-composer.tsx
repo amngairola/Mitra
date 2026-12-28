@@ -147,9 +147,14 @@ export function EmailComposerView() {
     variant: "success" | "destructive";
     title: string;
     message: string;
+    retryDraft?: boolean;
   } | null>(null);
 
   const sendKeyRef = useRef<string>(createIdempotencyKey());
+  const draftKeyRef = useRef<{ signature: string; key: string }>({
+    signature: "",
+    key: createIdempotencyKey(),
+  });
   const restoredDraftRef = useRef(false);
   const manualRecipientEmailRef = useRef(false);
   const manualRecipientNameRef = useRef(false);
@@ -385,6 +390,21 @@ export function EmailComposerView() {
       .map((s) => s.trim())
       .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
 
+  const getDraftIdempotencyKey = (payload: {
+    to: string;
+    cc: string[];
+    bcc: string[];
+    jobId?: string;
+    subject: string;
+    body: string;
+  }): string => {
+    const signature = JSON.stringify(payload);
+    if (draftKeyRef.current.signature !== signature) {
+      draftKeyRef.current = { signature, key: createIdempotencyKey() };
+    }
+    return draftKeyRef.current.key;
+  };
+
   const onSaveGmailDraft = handleSubmit(async (values) => {
     if (!isGmailConnected) {
       toast.error("Connect your Gmail account from Settings before saving a Gmail draft.");
@@ -393,6 +413,14 @@ export function EmailComposerView() {
     setDeliveryFeedback(null);
     const cc = parseEmailList(ccInput);
     const bcc = parseEmailList(bccInput);
+    const idempotencyKey = getDraftIdempotencyKey({
+      to: values.recipientEmail,
+      cc,
+      bcc,
+      jobId: selectedJobId || undefined,
+      subject: values.subject,
+      body: values.body,
+    });
     try {
       const result = await createGmailDraft.mutateAsync({
         to: values.recipientEmail,
@@ -401,20 +429,35 @@ export function EmailComposerView() {
         ...(selectedJobId ? { jobId: selectedJobId } : {}),
         subject: values.subject,
         body: values.body,
+        idempotencyKey,
       });
+      draftKeyRef.current = { signature: "", key: createIdempotencyKey() };
       setDeliveryFeedback({
         variant: "success",
-        title: "Draft saved to Gmail",
+        title: result.deduplicated ? "Draft already saved to Gmail" : "Draft saved to Gmail",
         message: `Draft saved in ${result.gmailEmail}.`,
       });
-      toast.success("Draft saved to Gmail.");
+      toast.success(
+        result.deduplicated ? "Existing Gmail draft confirmed." : "Draft saved to Gmail.",
+      );
     } catch (error) {
-      const message =
+      const baseMessage =
         error instanceof ApiClientError ? error.message : "Failed to save draft to Gmail.";
+      const message =
+        error instanceof ApiClientError && error.requestId
+          ? `${baseMessage} (Ref: ${error.requestId})`
+          : baseMessage;
+      const recoverable =
+        error instanceof ApiClientError &&
+        (error.status >= 500 ||
+          error.status === 429 ||
+          error.code === "GMAIL_TEMPORARILY_UNAVAILABLE" ||
+          error.code === "GMAIL_DRAFT_STATUS_UNKNOWN");
       setDeliveryFeedback({
         variant: "destructive",
         title: "Could not save Gmail draft",
         message,
+        retryDraft: recoverable,
       });
       toast.error(message);
       if (
@@ -572,9 +615,28 @@ export function EmailComposerView() {
           ) : (
             <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400" />
           )}
-          <div>
-            <AlertTitle>{deliveryFeedback.title}</AlertTitle>
-            <AlertDescription>{deliveryFeedback.message}</AlertDescription>
+          <div className="flex flex-1 flex-wrap items-center justify-between gap-3">
+            <div>
+              <AlertTitle>{deliveryFeedback.title}</AlertTitle>
+              <AlertDescription>{deliveryFeedback.message}</AlertDescription>
+            </div>
+            {deliveryFeedback.retryDraft && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
+                disabled={createGmailDraft.isPending}
+                onClick={() => void onSaveGmailDraft()}
+              >
+                {createGmailDraft.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Retry Save Draft
+              </Button>
+            )}
           </div>
         </Alert>
       )}

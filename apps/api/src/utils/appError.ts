@@ -6,12 +6,19 @@
 export class AppError extends Error {
   public readonly statusCode: number;
   public readonly code: string;
+  public readonly requestId?: string;
 
-  constructor(statusCode: number, code: string, message: string) {
+  constructor(
+    statusCode: number,
+    code: string,
+    message: string,
+    options?: { requestId?: string },
+  ) {
     super(message);
     this.name = "AppError";
     this.statusCode = statusCode;
     this.code = code;
+    this.requestId = options?.requestId;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
