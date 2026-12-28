@@ -92,6 +92,8 @@ export function SettingsView() {
   }
 
   const gmail = gmailStatusQuery.data;
+  const gmailNeedsReconnect = Boolean(gmail?.connected && gmail?.needsReconnect);
+  const gmailHealthyConnected = Boolean(gmail?.connected && !gmailNeedsReconnect);
   const accountName = user?.name ?? "Mitraa User";
   const accountEmail = user?.email ?? "";
   const isGoogleUser = user?.authProvider === "GOOGLE";
@@ -240,13 +242,26 @@ export function SettingsView() {
                   referral emails.
                 </CardDescription>
               </div>
-              <Badge variant={gmail?.connected ? "success" : "secondary"}>
-                {gmail?.connected ? (
+              <Badge
+                variant={gmailHealthyConnected ? "success" : "secondary"}
+                className={
+                  gmailNeedsReconnect
+                    ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                    : undefined
+                }
+              >
+                {gmailHealthyConnected ? (
                   <CheckCircle2 className="h-3 w-3" />
+                ) : gmailNeedsReconnect ? (
+                  <AlertCircle className="h-3 w-3" />
                 ) : (
                   <Unplug className="h-3 w-3" />
                 )}
-                {gmail?.connected ? "Connected" : "Not connected"}
+                {gmailNeedsReconnect
+                  ? "Reconnect required"
+                  : gmailHealthyConnected
+                    ? "Connected"
+                    : "Not connected"}
               </Badge>
             </div>
           </CardHeader>
@@ -255,13 +270,23 @@ export function SettingsView() {
               <p className="text-muted-foreground">
                 Status:{" "}
                 <span className="text-zinc-200 font-medium">
-                  {gmail?.connected ? "Connected" : "Not connected"}
+                  {gmailNeedsReconnect
+                    ? "Reconnect required"
+                    : gmailHealthyConnected
+                      ? "Connected"
+                      : "Not connected"}
                 </span>
               </p>
               {gmail?.connected && gmail.gmailEmail && (
                 <p className="text-muted-foreground">
                   Connected account:{" "}
                   <span className="text-zinc-200 font-medium">{gmail.gmailEmail}</span>
+                </p>
+              )}
+              {gmailNeedsReconnect && (
+                <p className="text-amber-300">
+                  {gmail?.reconnectReason ||
+                    "Your Gmail authorization has expired or been revoked. Please reconnect Gmail."}
                 </p>
               )}
               {!gmail?.configured && !gmail?.connected && (
@@ -274,7 +299,33 @@ export function SettingsView() {
               </p>
             </div>
 
-            {gmail?.connected ? (
+            {gmailNeedsReconnect ? (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button
+                  onClick={() => void handleConnectGmail()}
+                  disabled={isConnectingGmail || !gmail?.configured}
+                >
+                  {isConnectingGmail ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Link2 className="h-4 w-4" />
+                  )}
+                  Reconnect Gmail
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={handleDisconnectGmail}
+                  disabled={disconnectGmail.isPending}
+                >
+                  {disconnectGmail.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Unplug className="h-4 w-4" />
+                  )}
+                  Disconnect Gmail
+                </Button>
+              </div>
+            ) : gmailHealthyConnected ? (
               <Button
                 variant="outline"
                 onClick={handleDisconnectGmail}

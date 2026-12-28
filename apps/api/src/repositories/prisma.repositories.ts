@@ -547,20 +547,27 @@ export const prismaGmailRepository: GmailRepository = {
   },
 
   upsert(userId, data) {
+    const validRefreshToken =
+      typeof data.refreshTokenEncrypted === "string" && data.refreshTokenEncrypted.trim().length > 0
+        ? data.refreshTokenEncrypted
+        : null;
+
     return prisma.gmailConnection.upsert({
       where: { userId },
       create: {
         userId,
-        ...data,
+        gmailEmail: data.gmailEmail,
+        accessTokenEncrypted: data.accessTokenEncrypted,
+        refreshTokenEncrypted: validRefreshToken,
+        scope: data.scope,
+        tokenExpiresAt: data.tokenExpiresAt,
         connectedAt: new Date(),
       },
       update: {
         gmailEmail: data.gmailEmail,
         accessTokenEncrypted: data.accessTokenEncrypted,
-        // Keep existing encrypted refresh token if Google omits it on re-consent.
-        ...(data.refreshTokenEncrypted !== null
-          ? { refreshTokenEncrypted: data.refreshTokenEncrypted }
-          : {}),
+        // Keep existing encrypted refresh token if Google omits it or sends empty on re-consent.
+        ...(validRefreshToken !== null ? { refreshTokenEncrypted: validRefreshToken } : {}),
         scope: data.scope,
         tokenExpiresAt: data.tokenExpiresAt,
       },

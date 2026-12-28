@@ -189,8 +189,26 @@ describe("Email Composer State Machine & Auto-Population", () => {
     expect(composer).toContain("EmailApprovalDialog");
     expect(composer).toContain("Auto-populated from saved job:");
     expect(composer).toContain("Generate Templates");
+    expect(composer).toContain("Reconnect Gmail");
     expect(composer).not.toContain("HF_TOKEN");
     expect(composer).not.toContain("NEXT_PUBLIC_HF_");
+
+    const settingsView = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/features/settings/settings-view.tsx"),
+      "utf8",
+    );
+    expect(settingsView).toContain("gmailNeedsReconnect");
+    expect(settingsView).toContain("Reconnect required");
+    expect(settingsView).toContain("Reconnect Gmail");
+
+    const outreachWorkspace = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/features/outreach/outreach-workspace.tsx"),
+      "utf8",
+    );
+    expect(outreachWorkspace).toContain("isGmailNeedsReconnect");
+    expect(outreachWorkspace).toContain("Gmail reconnection required");
+    expect(outreachWorkspace).toContain("Reconnect Gmail");
+    expect(outreachWorkspace).toContain("GMAIL_MISSING_SCOPE");
 
     const addJobDialog = fs.readFileSync(
       path.resolve(process.cwd(), "src/components/features/jobs/add-job-dialog.tsx"),

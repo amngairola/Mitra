@@ -1,7 +1,11 @@
 import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import type { GmailOAuthAdapter, GmailOAuthConfig } from "../src/modules/gmail/gmail.service.js";
+import {
+  classifyOAuthRefreshError,
+  type GmailOAuthAdapter,
+  type GmailOAuthConfig,
+} from "../src/modules/gmail/gmail.service.js";
 import { AppError } from "../src/utils/appError.js";
 import type { TokenConfig } from "../src/utils/authCrypto.js";
 import { sanitizeGoogleAvatarUrl } from "../src/utils/googleAuth.js";
@@ -33,6 +37,12 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
   let refreshCount: number;
   let expiresAtOnExchange: Date;
   let failRefreshAsRevoked: boolean;
+  let refreshErrorToThrow: unknown;
+  let exchangeRefreshTokenToReturn: string | null;
+  let exchangeScopeToReturn: string;
+  let refreshDelayMs: number;
+  let draftErrorToThrowOnce: AppError | null;
+  let sendErrorToThrowOnce: AppError | null;
   let app: ReturnType<typeof createApp>;
 
   const mockAdapter: GmailOAuthAdapter = {
@@ -40,6 +50,8 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
       const qs = new URLSearchParams({
         client_id: GMAIL_CONFIG.clientId,
         redirect_uri: GMAIL_CONFIG.redirectUri,
+        access_type: "offline",
+        prompt: "consent",
         scope:
           "openid email https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send",
         state,
@@ -53,14 +65,16 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
       return {
         gmailEmail: "alice.gmail@example.com",
         accessToken: "ya29.secret-access-token-value",
-        refreshToken: "1//secret-refresh-token-value",
-        scope:
-          "openid email https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send",
+        refreshToken: exchangeRefreshTokenToReturn,
+        scope: exchangeScopeToReturn,
         expiresAt: expiresAtOnExchange,
       };
     },
     async refreshAccessToken() {
       refreshCount += 1;
+      if (refreshDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, refreshDelayMs));
+      }
       if (failRefreshAsRevoked) {
         throw new AppError(
           401,
@@ -68,17 +82,30 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
           "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings.",
         );
       }
+      if (refreshErrorToThrow) {
+        throw refreshErrorToThrow;
+      }
       return {
-        accessToken: "ya29.refreshed-access-token",
+        accessToken: `ya29.refreshed-access-token-${refreshCount}`,
         refreshToken: null,
         expiresAt: new Date(Date.now() + 3600_000),
       };
     },
     async createDraft(accessToken, raw) {
+      if (draftErrorToThrowOnce) {
+        const err = draftErrorToThrowOnce;
+        draftErrorToThrowOnce = null;
+        throw err;
+      }
       draftsCreated.push({ accessToken, raw });
       return { draftId: `draft-${draftsCreated.length}` };
     },
     async sendMessage(accessToken, raw) {
+      if (sendErrorToThrowOnce) {
+        const err = sendErrorToThrowOnce;
+        sendErrorToThrowOnce = null;
+        throw err;
+      }
       messagesSent.push({ accessToken, raw });
       return { messageId: `msg-${messagesSent.length}`, threadId: `thr-${messagesSent.length}` };
     },
@@ -94,6 +121,13 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
     messagesSent = [];
     refreshCount = 0;
     failRefreshAsRevoked = false;
+    refreshErrorToThrow = null;
+    exchangeRefreshTokenToReturn = "1//secret-refresh-token-value";
+    exchangeScopeToReturn =
+      "openid email https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send";
+    refreshDelayMs = 0;
+    draftErrorToThrowOnce = null;
+    sendErrorToThrowOnce = null;
     expiresAtOnExchange = new Date(Date.now() + 3600_000);
 
     app = createApp({
@@ -245,9 +279,9 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
     expect(draft.status).toBe(201);
     expect(draft.body.draftId).toBe("draft-1");
     expect(refreshCount).toBe(1);
-    expect(draftsCreated[0]!.accessToken).toBe("ya29.refreshed-access-token");
+    expect(draftsCreated[0]!.accessToken).toBe("ya29.refreshed-access-token-1");
     expect(decryptSecret(stores.gmailConnections[0]!.accessTokenEncrypted, GMAIL_CONFIG.encryptionKey)).toBe(
-      "ya29.refreshed-access-token",
+      "ya29.refreshed-access-token-1",
     );
     // Google omits refresh_token on refresh responses; the existing encrypted refresh token MUST be preserved.
     expect(stores.gmailConnections[0]!.refreshTokenEncrypted).not.toBeNull();
@@ -429,5 +463,293 @@ Infrastructure: Docker, Git, CI/CD, Vercel, Render
 
     expect(parsed.skills).toContain("CI/CD");
     expect(parsed.skills).toContain("Render");
+  });
+
+  it("preserves existing encrypted refresh token when reconnecting without a new refresh_token", async () => {
+    const alice = await registerUser("reconnect@example.com", "Alice");
+
+    // 1. Initial connection includes offline refresh token
+    await connectAliceGmail(alice.auth);
+    const firstRefreshCipher = stores.gmailConnections[0]!.refreshTokenEncrypted!;
+    expect(decryptSecret(firstRefreshCipher, GMAIL_CONFIG.encryptionKey)).toBe(
+      "1//secret-refresh-token-value",
+    );
+
+    // 2. Reconnect when Google omits refresh_token (null and empty string)
+    exchangeRefreshTokenToReturn = null;
+    await connectAliceGmail(alice.auth);
+    expect(stores.gmailConnections).toHaveLength(1);
+    expect(stores.gmailConnections[0]!.refreshTokenEncrypted).toBe(firstRefreshCipher);
+
+    exchangeRefreshTokenToReturn = "";
+    await connectAliceGmail(alice.auth);
+
+    expect(stores.gmailConnections).toHaveLength(1);
+    expect(stores.gmailConnections[0]!.refreshTokenEncrypted).toBe(firstRefreshCipher);
+    expect(
+      decryptSecret(stores.gmailConnections[0]!.refreshTokenEncrypted!, GMAIL_CONFIG.encryptionKey),
+    ).toBe("1//secret-refresh-token-value");
+  });
+
+  it("handles invalid_client, network ECONNRESET, and 429 on sendEmail cleanly without losing Gmail connection, and completes send after refresh", async () => {
+    const alice = await registerUser("send-errors@example.com", "Alice");
+    expiresAtOnExchange = new Date(Date.now() - 10_000);
+    await connectAliceGmail(alice.auth);
+    const initialRefreshCipher = stores.gmailConnections[0]!.refreshTokenEncrypted;
+
+    // 1. invalid_client -> 502 GMAIL_CLIENT_CONFIG_ERROR, credentials remain intact
+    refreshErrorToThrow = { response: { status: 401, data: { error: "invalid_client" } } };
+    const invalidClientRes = await request(app).post("/api/gmail/send").set(alice.auth).send({
+      to: "hr@company.example",
+      subject: "Client check",
+      body: "Body",
+      idempotencyKey: "send-invalid-client-1",
+    });
+    expect(invalidClientRes.status).toBe(502);
+    expect(invalidClientRes.body.error.code).toBe("GMAIL_CLIENT_CONFIG_ERROR");
+    expect(stores.gmailConnections[0]!.refreshTokenEncrypted).toBe(initialRefreshCipher);
+    const statusAfterClientErr = await request(app).get("/api/gmail/status").set(alice.auth);
+    expect(statusAfterClientErr.body.connected).toBe(true);
+    expect(statusAfterClientErr.body.needsReconnect).toBe(false);
+
+    // 2. Network ECONNRESET & HTTP 429 -> 503 GMAIL_TEMPORARILY_UNAVAILABLE, connection preserved
+    refreshErrorToThrow = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    const netErrRes = await request(app).post("/api/gmail/send").set(alice.auth).send({
+      to: "hr@company.example",
+      subject: "Net check",
+      body: "Body",
+      idempotencyKey: "send-net-err-1",
+    });
+    expect(netErrRes.status).toBe(503);
+    expect(netErrRes.body.error.code).toBe("GMAIL_TEMPORARILY_UNAVAILABLE");
+
+    refreshErrorToThrow = { response: { status: 429 } };
+    const rateLimitRes = await request(app).post("/api/gmail/send").set(alice.auth).send({
+      to: "hr@company.example",
+      subject: "Rate limit check",
+      body: "Body",
+      idempotencyKey: "send-rate-limit-1",
+    });
+    expect(rateLimitRes.status).toBe(503);
+    expect(rateLimitRes.body.error.code).toBe("GMAIL_TEMPORARILY_UNAVAILABLE");
+
+    // 3. Recovery: refresh succeeds, updates tokenExpiresAt & accessTokenEncrypted, and sends email
+    refreshErrorToThrow = null;
+    const sendOk = await request(app).post("/api/gmail/send").set(alice.auth).send({
+      to: "hr@company.example",
+      subject: "Recovered send",
+      body: "Plain body",
+      idempotencyKey: "send-recovered-1",
+    });
+    expect(sendOk.status).toBe(200);
+    expect(sendOk.body.messageId).toBe("msg-1");
+    expect(refreshCount).toBe(4);
+    expect(messagesSent[0]!.accessToken).toBe("ya29.refreshed-access-token-4");
+    expect(stores.gmailConnections[0]!.refreshTokenEncrypted).toBe(initialRefreshCipher);
+    expect(stores.gmailConnections[0]!.tokenExpiresAt!.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it("keeps AI email generation independent from Gmail revocation or disconnection", async () => {
+    const outApp = createApp({
+      authRepository: stores.authRepository,
+      profileRepository: stores.profileRepository,
+      jobsRepository: stores.jobsRepository,
+      referralsRepository: stores.referralsRepository,
+      gmailRepository: stores.gmailRepository,
+      gmailOAuthConfig: GMAIL_CONFIG,
+      gmailOAuthAdapter: mockAdapter,
+      tokenConfig: TOKEN_CONFIG,
+      outreachLlmRunner: async () =>
+        JSON.stringify({
+          alternatives: [
+            {
+              style: "concise",
+              label: "Concise & Direct",
+              subject: "Application — Engineer at Acme",
+              body: "Hi Acme team, I saw the Engineer opening and wanted to reach out directly. My recent work focuses on building full-stack and backend systems using TypeScript, Node.js, React, and PostgreSQL, with strong attention to API reliability and maintainability. Would you be open to a brief conversation this week? Best, Alice",
+            },
+            {
+              style: "technical",
+              label: "Technical & Project-Focused",
+              subject: "Engineering background for Acme",
+              body: "Hi team, I have been building production TypeScript APIs, authentication flows, and relational database systems with PostgreSQL and Prisma. I enjoy designing clean modular services backed by integration tests and clear contracts. I would be glad to walk through recent work anytime. Best, Alice",
+            },
+            {
+              style: "startup",
+              label: "Startup-Focused",
+              subject: "Building for Acme (Engineer)",
+              body: "Hi Acme team, I enjoy owning full-stack features end-to-end from schema design to frontend delivery and shipping reliable releases quickly using TypeScript and Node.js. If you are looking for an engineer who picks up ambiguous problems fast, I would love to connect. Best, Alice",
+            },
+          ],
+        }),
+    });
+
+    const reg = await request(outApp).post("/api/auth/register").send({
+      name: "Alice",
+      email: "ai-gmail-indep@example.com",
+      password: "StrongPassword123",
+    });
+    const aliceAuth = { Authorization: `Bearer ${reg.body.accessToken as string}` };
+
+    // Connect Alice with expired token and force invalid_grant on Gmail
+    expiresAtOnExchange = new Date(Date.now() - 10_000);
+    const connect = await request(outApp).get("/api/gmail/connect").set(aliceAuth);
+    const state = new URL(connect.body.authorizationUrl as string).searchParams.get("state")!;
+    await request(outApp).get(
+      `/api/gmail/callback?code=valid-oauth-code&state=${encodeURIComponent(state)}`,
+    );
+    refreshErrorToThrow = { response: { status: 400, data: { error: "invalid_grant" } } };
+    const draftFail = await request(outApp).post("/api/gmail/drafts").set(aliceAuth).send({
+      to: "hr@acme.example",
+      subject: "Test",
+      body: "Body",
+    });
+    expect(draftFail.status).toBe(401);
+
+    // Email generation must still succeed with 200 even while Gmail needsReconnect=true
+    const genRes = await request(outApp).post("/api/outreach/generate").set(aliceAuth).send({
+      channel: "email",
+      purpose: "startup_cold_email",
+      tone: "professional_direct",
+      action: "generate",
+      companyName: "Acme",
+      roleTitle: "Engineer",
+    });
+    expect(genRes.status).toBe(200);
+    expect(genRes.body.alternatives).toHaveLength(3);
+  });
+
+  it("classifies Google OAuth errors accurately and never disconnects on temporary network or 5xx errors", async () => {
+    expect(
+      classifyOAuthRefreshError({ response: { status: 400, data: { error: "invalid_grant" } } }).code,
+    ).toBe("GMAIL_RECONNECT_REQUIRED");
+    expect(
+      classifyOAuthRefreshError({ response: { status: 401, data: { error: "invalid_client" } } }).code,
+    ).toBe("GMAIL_CLIENT_CONFIG_ERROR");
+    expect(
+      classifyOAuthRefreshError({ response: { status: 403, data: { error: "insufficient_scope" } } }).code,
+    ).toBe("GMAIL_MISSING_SCOPE");
+    expect(classifyOAuthRefreshError(Object.assign(new Error("reset"), { code: "ECONNRESET" })).code).toBe(
+      "GMAIL_TEMPORARILY_UNAVAILABLE",
+    );
+    expect(classifyOAuthRefreshError({ response: { status: 503 } }).code).toBe(
+      "GMAIL_TEMPORARILY_UNAVAILABLE",
+    );
+
+    const alice = await registerUser("errors@example.com", "Alice");
+    expiresAtOnExchange = new Date(Date.now() - 10_000);
+    await connectAliceGmail(alice.auth);
+
+    // 1. Temporary network / 503 error must return 503 and NOT set needsReconnect
+    refreshErrorToThrow = { response: { status: 503, data: { error: "temporarily_unavailable" } } };
+    const tempFail = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@company.example",
+      subject: "Test",
+      body: "Body",
+    });
+    expect(tempFail.status).toBe(503);
+    expect(tempFail.body.error.code).toBe("GMAIL_TEMPORARILY_UNAVAILABLE");
+
+    const statusAfterTemp = await request(app).get("/api/gmail/status").set(alice.auth);
+    expect(statusAfterTemp.body.connected).toBe(true);
+    expect(statusAfterTemp.body.needsReconnect).toBe(false);
+
+    // 2. Definitive invalid_grant marks needsReconnect=true until user reconnects
+    refreshErrorToThrow = { response: { status: 400, data: { error: "invalid_grant" } } };
+    const revokedFail = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@company.example",
+      subject: "Test",
+      body: "Body",
+    });
+    expect(revokedFail.status).toBe(401);
+    expect(revokedFail.body.error.code).toBe("GMAIL_RECONNECT_REQUIRED");
+
+    const statusAfterRevoke = await request(app).get("/api/gmail/status").set(alice.auth);
+    expect(statusAfterRevoke.body.connected).toBe(true);
+    expect(statusAfterRevoke.body.needsReconnect).toBe(true);
+    expect(statusAfterRevoke.body.reconnectReason).toContain("reconnect Gmail");
+
+    // 3. Reconnecting clears needsReconnect and restores healthy state
+    refreshErrorToThrow = null;
+    expiresAtOnExchange = new Date(Date.now() + 3600_000);
+    await connectAliceGmail(alice.auth);
+    const statusAfterReconnect = await request(app).get("/api/gmail/status").set(alice.auth);
+    expect(statusAfterReconnect.body.connected).toBe(true);
+    expect(statusAfterReconnect.body.needsReconnect).toBe(false);
+  });
+
+  it("detects insufficient Gmail scopes, coalesces concurrent refreshes, retries stale 401 access tokens, and disconnects cleanly", async () => {
+    const alice = await registerUser("concurrent@example.com", "Alice");
+
+    // 1. Insufficient scopes -> 403 GMAIL_MISSING_SCOPE and status reports needsReconnect=true
+    exchangeScopeToReturn = "openid email";
+    await connectAliceGmail(alice.auth);
+    const badScopeRes = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "hr@company.example",
+      subject: "Scope check",
+      body: "Body",
+    });
+    expect(badScopeRes.status).toBe(403);
+    expect(badScopeRes.body.error.code).toBe("GMAIL_MISSING_SCOPE");
+
+    const badScopeStatus = await request(app).get("/api/gmail/status").set(alice.auth);
+    expect(badScopeStatus.body.hasRequiredScopes).toBe(false);
+    expect(badScopeStatus.body.needsReconnect).toBe(true);
+
+    // 2. Reconnect with full scopes and expired access token -> 3 concurrent draft calls perform only 1 refresh
+    exchangeScopeToReturn =
+      "openid email https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send";
+    expiresAtOnExchange = new Date(Date.now() - 10_000);
+    await connectAliceGmail(alice.auth);
+    refreshDelayMs = 40;
+
+    const concurrent = await Promise.all([
+      request(app).post("/api/gmail/drafts").set(alice.auth).send({
+        to: "a@example.com",
+        subject: "Draft 1",
+        body: "Body 1",
+      }),
+      request(app).post("/api/gmail/drafts").set(alice.auth).send({
+        to: "b@example.com",
+        subject: "Draft 2",
+        body: "Body 2",
+      }),
+      request(app).post("/api/gmail/drafts").set(alice.auth).send({
+        to: "c@example.com",
+        subject: "Draft 3",
+        body: "Body 3",
+      }),
+    ]);
+    for (const res of concurrent) {
+      expect(res.status).toBe(201);
+    }
+    expect(refreshCount).toBe(1);
+    expect(draftsCreated).toHaveLength(3);
+
+    // 3. Stale 401 from Gmail API triggers one automatic refresh retry and succeeds
+    refreshDelayMs = 0;
+    draftErrorToThrowOnce = new AppError(
+      401,
+      "GMAIL_RECONNECT_REQUIRED",
+      "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings.",
+    );
+    const recoveredDraft = await request(app).post("/api/gmail/drafts").set(alice.auth).send({
+      to: "d@example.com",
+      subject: "Recovered Draft",
+      body: "Body",
+    });
+    expect(recoveredDraft.status).toBe(201);
+    expect(refreshCount).toBe(2);
+    expect(
+      decryptSecret(stores.gmailConnections[0]!.accessTokenEncrypted, GMAIL_CONFIG.encryptionKey),
+    ).toBe("ya29.refreshed-access-token-2");
+
+    // 4. Disconnect explicitly clears credentials and state, then reconnect works cleanly
+    const disc = await request(app).delete("/api/gmail/disconnect").set(alice.auth);
+    expect(disc.status).toBe(204);
+    expect(stores.gmailConnections).toHaveLength(0);
+    const disconnectedStatus = await request(app).get("/api/gmail/status").set(alice.auth);
+    expect(disconnectedStatus.body.connected).toBe(false);
+    expect(disconnectedStatus.body.needsReconnect).toBe(false);
   });
 });

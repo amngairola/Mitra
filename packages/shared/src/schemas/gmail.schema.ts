@@ -7,6 +7,9 @@ export interface GmailConnectionStatusDTO {
   redirectUriValid?: boolean;
   configErrors?: string[];
   connected: boolean;
+  needsReconnect?: boolean;
+  reconnectReason?: string | null;
+  hasRequiredScopes?: boolean;
   gmailEmail: string | null;
   scope: string | null;
   connectedAt: string | null;

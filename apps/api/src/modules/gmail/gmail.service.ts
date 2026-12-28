@@ -183,12 +183,134 @@ export function getGmailConfigValidationErrors(config: GmailOAuthConfig): string
   }).errors;
 }
 
-function parseGmailApiError(status: number, bodyText: string): AppError {
-  if (status === 401 || status === 403 || /invalid_grant|UNAUTHENTICATED/i.test(bodyText)) {
+function isTransientNetworkError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const record = error as { name?: unknown; code?: unknown; message?: unknown; cause?: { code?: unknown } };
+  if (record.name === "AbortError" || record.name === "TimeoutError") return true;
+  const code = typeof record.code === "string" ? record.code : typeof record.cause?.code === "string" ? record.cause.code : "";
+  if (/^(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET)$/i.test(code)) {
+    return true;
+  }
+  const message = typeof record.message === "string" ? record.message : "";
+  return /fetch failed|network|socket hang up|timed?\s*out|econnreset|etimedout/i.test(message);
+}
+
+/**
+ * Classifies Google OAuth token refresh errors without marking temporary failures as revoked.
+ * Exported for unit testing.
+ */
+export function classifyOAuthRefreshError(error: unknown): AppError {
+  if (error instanceof AppError) return error;
+
+  if (isTransientNetworkError(error)) {
+    return new AppError(
+      503,
+      "GMAIL_TEMPORARILY_UNAVAILABLE",
+      "Unable to reach Gmail right now due to a temporary network error. Your connection is still active — please try again shortly.",
+    );
+  }
+
+  const record = (typeof error === "object" && error !== null ? error : {}) as {
+    status?: unknown;
+    code?: unknown;
+    message?: unknown;
+    response?: { status?: unknown; data?: { error?: unknown; error_description?: unknown } };
+  };
+
+  const status =
+    typeof record.response?.status === "number"
+      ? record.response.status
+      : typeof record.status === "number"
+        ? record.status
+        : undefined;
+
+  const oauthError =
+    typeof record.response?.data?.error === "string"
+      ? record.response.data.error.toLowerCase()
+      : "";
+  const oauthDesc =
+    typeof record.response?.data?.error_description === "string"
+      ? record.response.data.error_description
+      : "";
+  const message = typeof record.message === "string" ? record.message : "";
+  const combined = `${oauthError} ${oauthDesc} ${message}`.toLowerCase();
+
+  if (oauthError === "invalid_client" || oauthError === "unauthorized_client" || /\binvalid_client\b|\bunauthorized_client\b/.test(combined)) {
+    console.error("[gmail.oauth] refresh_failed reason=invalid_client");
+    return new AppError(
+      502,
+      "GMAIL_CLIENT_CONFIG_ERROR",
+      "Gmail OAuth client configuration is invalid. Please verify server OAuth credentials.",
+    );
+  }
+
+  if (oauthError === "insufficient_scope" || /\binsufficient_scope\b/.test(combined)) {
+    return new AppError(
+      403,
+      "GMAIL_MISSING_SCOPE",
+      "Your Gmail connection is missing the required permissions. Please reconnect Gmail in Settings.",
+    );
+  }
+
+  if (
+    oauthError === "invalid_grant" ||
+    /\binvalid_grant\b|token has been expired or revoked|token revoked/i.test(combined)
+  ) {
     return new AppError(
       401,
       "GMAIL_RECONNECT_REQUIRED",
       "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings.",
+    );
+  }
+
+  if (status === 429 || (typeof status === "number" && status >= 500)) {
+    return new AppError(
+      503,
+      "GMAIL_TEMPORARILY_UNAVAILABLE",
+      "Google authorization service is temporarily unavailable. Your connection is still active — please try again shortly.",
+    );
+  }
+
+  if (status === 400 || status === 401) {
+    return new AppError(
+      401,
+      "GMAIL_RECONNECT_REQUIRED",
+      "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings.",
+    );
+  }
+
+  return new AppError(
+    503,
+    "GMAIL_TEMPORARILY_UNAVAILABLE",
+    "Unable to refresh Gmail authorization right now. Please try again shortly.",
+  );
+}
+
+function parseGmailApiError(status: number, bodyText: string): AppError {
+  if (
+    status === 403 &&
+    /insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient_scope|Request had insufficient authentication scopes/i.test(
+      bodyText,
+    )
+  ) {
+    return new AppError(
+      403,
+      "GMAIL_MISSING_SCOPE",
+      "Your Gmail connection does not have the required permissions. Please reconnect Gmail in Settings.",
+    );
+  }
+  if (/invalid_grant/i.test(bodyText) || status === 401) {
+    return new AppError(
+      401,
+      "GMAIL_RECONNECT_REQUIRED",
+      "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings.",
+    );
+  }
+  if (status === 429 || status >= 500) {
+    return new AppError(
+      503,
+      "GMAIL_TEMPORARILY_UNAVAILABLE",
+      "Gmail is temporarily unavailable right now. Please try again in a moment.",
     );
   }
   return new AppError(
@@ -284,30 +406,31 @@ export function createDefaultGmailOAuthAdapter(config: GmailOAuthConfig): GmailO
         }
         return {
           accessToken: credentials.access_token,
-          refreshToken: credentials.refresh_token ?? null,
+          refreshToken: credentials.refresh_token?.trim() || null,
           expiresAt: credentials.expiry_date ? new Date(credentials.expiry_date) : null,
         };
-      } catch {
-        throw new AppError(
-          401,
-          "GMAIL_RECONNECT_REQUIRED",
-          "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings.",
-        );
+      } catch (error) {
+        throw classifyOAuthRefreshError(error);
       }
     },
 
     async createDraft(accessToken: string, rawMimeBase64Url: string): Promise<{ draftId: string }> {
-      const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/drafts", {
-        method: "POST",
-        signal: AbortSignal.timeout(10_000),
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          message: { raw: rawMimeBase64Url },
-        }),
-      });
+      let response: Response;
+      try {
+        response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/drafts", {
+          method: "POST",
+          signal: AbortSignal.timeout(10_000),
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            message: { raw: rawMimeBase64Url },
+          }),
+        });
+      } catch (error) {
+        throw classifyOAuthRefreshError(error);
+      }
 
       if (!response.ok) {
         const text = await response.text().catch(() => "");
@@ -325,15 +448,20 @@ export function createDefaultGmailOAuthAdapter(config: GmailOAuthConfig): GmailO
       accessToken: string,
       rawMimeBase64Url: string,
     ): Promise<{ messageId: string; threadId: string | null }> {
-      const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
-        method: "POST",
-        signal: AbortSignal.timeout(10_000),
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ raw: rawMimeBase64Url }),
-      });
+      let response: Response;
+      try {
+        response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+          method: "POST",
+          signal: AbortSignal.timeout(10_000),
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ raw: rawMimeBase64Url }),
+        });
+      } catch (error) {
+        throw classifyOAuthRefreshError(error);
+      }
 
       if (!response.ok) {
         const text = await response.text().catch(() => "");
@@ -360,6 +488,13 @@ interface GmailStatePayload {
 }
 
 export class GmailService {
+  private readonly inFlightRefreshes = new Map<
+    string,
+    Promise<{ connection: GmailConnectionEntity; accessToken: string }>
+  >();
+  private readonly reconnectRequiredReasons = new Map<string, string>();
+  private readonly inFlightSends = new Map<string, Promise<GmailSendResponse>>();
+
   constructor(
     private readonly repo: GmailRepository,
     private readonly config: GmailOAuthConfig,
@@ -420,9 +555,88 @@ export class GmailService {
     return granted.has(requiredScope);
   }
 
+  private hasAllGmailScopes(connection: GmailConnectionEntity): boolean {
+    return (
+      this.hasRequiredScope(connection, GMAIL_COMPOSE_SCOPE) &&
+      this.hasRequiredScope(connection, GMAIL_SEND_SCOPE)
+    );
+  }
+
+  private isTokenExpiredOrSoon(tokenExpiresAt: Date | null): boolean {
+    return !tokenExpiresAt || tokenExpiresAt.getTime() - Date.now() <= TOKEN_EXPIRY_BUFFER_MS;
+  }
+
+  private async runSingleFlightRefresh(
+    userId: string,
+    connection: GmailConnectionEntity,
+  ): Promise<{ connection: GmailConnectionEntity; accessToken: string }> {
+    const existingFlight = this.inFlightRefreshes.get(userId);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const task = (async () => {
+      if (!connection.refreshTokenEncrypted?.trim()) {
+        const msg =
+          "Your Gmail access token expired and no refresh token is available. Please reconnect Gmail in Settings.";
+        this.reconnectRequiredReasons.set(userId, msg);
+        throw new AppError(401, "GMAIL_RECONNECT_REQUIRED", msg);
+      }
+
+      let decryptedRefresh: string;
+      try {
+        decryptedRefresh = safeDecryptSecret(
+          connection.refreshTokenEncrypted,
+          this.config.encryptionKey,
+        );
+      } catch (decryptErr) {
+        if (decryptErr instanceof AppError && decryptErr.code === "GMAIL_RECONNECT_REQUIRED") {
+          this.reconnectRequiredReasons.set(userId, decryptErr.message);
+        }
+        throw decryptErr;
+      }
+
+      let refreshed: RefreshedGmailTokens;
+      try {
+        refreshed = await this.oauthAdapter.refreshAccessToken(decryptedRefresh);
+      } catch (rawError) {
+        const classified = classifyOAuthRefreshError(rawError);
+        if (
+          classified.code === "GMAIL_RECONNECT_REQUIRED" ||
+          classified.code === "GMAIL_MISSING_SCOPE"
+        ) {
+          this.reconnectRequiredReasons.set(userId, classified.message);
+        }
+        throw classified;
+      }
+
+      const incomingRefresh = refreshed.refreshToken?.trim();
+      const updated = await this.repo.upsert(userId, {
+        gmailEmail: connection.gmailEmail,
+        accessTokenEncrypted: encryptSecret(refreshed.accessToken, this.config.encryptionKey),
+        refreshTokenEncrypted: incomingRefresh
+          ? encryptSecret(incomingRefresh, this.config.encryptionKey)
+          : connection.refreshTokenEncrypted,
+        scope: connection.scope,
+        tokenExpiresAt: refreshed.expiresAt,
+      });
+
+      this.reconnectRequiredReasons.delete(userId);
+      return { connection: updated, accessToken: refreshed.accessToken };
+    })();
+
+    this.inFlightRefreshes.set(userId, task);
+    try {
+      return await task;
+    } finally {
+      this.inFlightRefreshes.delete(userId);
+    }
+  }
+
   private async ensureValidAccessToken(
     userId: string,
     requiredScope: string,
+    options?: { forceRefresh?: boolean },
   ): Promise<{ connection: GmailConnectionEntity; accessToken: string }> {
     this.assertConfigured();
 
@@ -436,49 +650,20 @@ export class GmailService {
     }
 
     if (!this.hasRequiredScope(connection, requiredScope)) {
-      throw new AppError(
-        403,
-        "GMAIL_MISSING_SCOPE",
-        "Your Gmail connection is missing the required permission. Please reconnect Gmail in Settings.",
-      );
+      const msg =
+        "Your Gmail connection is missing the required permission. Please reconnect Gmail in Settings.";
+      this.reconnectRequiredReasons.set(userId, msg);
+      throw new AppError(403, "GMAIL_MISSING_SCOPE", msg);
     }
 
-    const isExpiredOrSoon =
-      !connection.tokenExpiresAt ||
-      connection.tokenExpiresAt.getTime() - Date.now() <= TOKEN_EXPIRY_BUFFER_MS;
-
-    if (!isExpiredOrSoon) {
+    if (!options?.forceRefresh && !this.isTokenExpiredOrSoon(connection.tokenExpiresAt)) {
       return {
         connection,
         accessToken: safeDecryptSecret(connection.accessTokenEncrypted, this.config.encryptionKey),
       };
     }
 
-    if (!connection.refreshTokenEncrypted) {
-      throw new AppError(
-        401,
-        "GMAIL_RECONNECT_REQUIRED",
-        "Your Gmail access token expired and no refresh token is available. Please reconnect Gmail in Settings.",
-      );
-    }
-
-    const decryptedRefresh = safeDecryptSecret(
-      connection.refreshTokenEncrypted,
-      this.config.encryptionKey,
-    );
-    const refreshed = await this.oauthAdapter.refreshAccessToken(decryptedRefresh);
-
-    const updated = await this.repo.upsert(userId, {
-      gmailEmail: connection.gmailEmail,
-      accessTokenEncrypted: encryptSecret(refreshed.accessToken, this.config.encryptionKey),
-      refreshTokenEncrypted: refreshed.refreshToken
-        ? encryptSecret(refreshed.refreshToken, this.config.encryptionKey)
-        : connection.refreshTokenEncrypted,
-      scope: connection.scope,
-      tokenExpiresAt: refreshed.expiresAt,
-    });
-
-    return { connection: updated, accessToken: refreshed.accessToken };
+    return this.runSingleFlightRefresh(userId, connection);
   }
 
   async getStatus(userId: string): Promise<GmailConnectionStatusDTO> {
@@ -487,6 +672,30 @@ export class GmailService {
     const canonicalRedirectUri = getCanonicalGmailRedirectUri(this.config);
     const connection = await this.repo.findByUserId(userId);
 
+    let needsReconnect = false;
+    let reconnectReason: string | null = null;
+    let hasRequiredScopes = false;
+
+    if (connection) {
+      hasRequiredScopes = this.hasAllGmailScopes(connection);
+      const trackedReason = this.reconnectRequiredReasons.get(userId);
+      if (trackedReason) {
+        needsReconnect = true;
+        reconnectReason = trackedReason;
+      } else if (!hasRequiredScopes) {
+        needsReconnect = true;
+        reconnectReason =
+          "Your Gmail connection is missing required draft or send permissions. Please reconnect Gmail in Settings.";
+      } else if (
+        !connection.refreshTokenEncrypted?.trim() &&
+        this.isTokenExpiredOrSoon(connection.tokenExpiresAt)
+      ) {
+        needsReconnect = true;
+        reconnectReason =
+          "Your Gmail access token expired and offline access is unavailable. Please reconnect Gmail in Settings.";
+      }
+    }
+
     return {
       configured: missingEnvVars.length === 0 && configErrors.length === 0,
       missingEnvVars,
@@ -494,6 +703,9 @@ export class GmailService {
       redirectUriValid: Boolean(canonicalRedirectUri) && configErrors.length === 0,
       configErrors,
       connected: Boolean(connection),
+      needsReconnect,
+      reconnectReason,
+      hasRequiredScopes,
       gmailEmail: connection?.gmailEmail ?? null,
       scope: connection?.scope ?? null,
       connectedAt: connection ? connection.connectedAt.toISOString() : null,
@@ -515,8 +727,6 @@ export class GmailService {
       createdAt: log.createdAt.toISOString(),
     }));
   }
-
-  private readonly inFlightSends = new Map<string, Promise<GmailSendResponse>>();
 
   async createConnectUrl(userId: string): Promise<string> {
     await this.assertNotDemoUser(userId);
@@ -549,45 +759,99 @@ export class GmailService {
     }
 
     const tokens = await this.oauthAdapter.exchangeCode(params.code);
+    const existing = await this.repo.findByUserId(payload.sub);
+    const incomingRefresh = tokens.refreshToken?.trim();
+    const isSameGmailAccount =
+      existing &&
+      existing.gmailEmail.trim().toLowerCase() === tokens.gmailEmail.trim().toLowerCase();
+    const preservedRefreshEncrypted =
+      isSameGmailAccount && existing.refreshTokenEncrypted?.trim()
+        ? existing.refreshTokenEncrypted
+        : null;
+
+    if (!incomingRefresh && existing && !isSameGmailAccount) {
+      // Never retain an unrelated Gmail account's refresh token when switching accounts.
+      await this.repo.deleteByUserId(payload.sub);
+    }
 
     await this.repo.upsert(payload.sub, {
       gmailEmail: tokens.gmailEmail,
       accessTokenEncrypted: encryptSecret(tokens.accessToken, this.config.encryptionKey),
-      refreshTokenEncrypted: tokens.refreshToken
-        ? encryptSecret(tokens.refreshToken, this.config.encryptionKey)
-        : null,
+      refreshTokenEncrypted: incomingRefresh
+        ? encryptSecret(incomingRefresh, this.config.encryptionKey)
+        : preservedRefreshEncrypted,
       scope: tokens.scope,
       tokenExpiresAt: tokens.expiresAt,
     });
 
+    this.reconnectRequiredReasons.delete(payload.sub);
     return { gmailEmail: tokens.gmailEmail };
+  }
+
+  private async executeWithAccessTokenRetry<T>(
+    userId: string,
+    requiredScope: string,
+    run: (context: { connection: GmailConnectionEntity; accessToken: string }) => Promise<T>,
+  ): Promise<{ connection: GmailConnectionEntity; result: T }> {
+    const initial = await this.ensureValidAccessToken(userId, requiredScope);
+    try {
+      const result = await run(initial);
+      this.reconnectRequiredReasons.delete(userId);
+      return { connection: initial.connection, result };
+    } catch (error) {
+      if (error instanceof AppError && error.code === "GMAIL_MISSING_SCOPE") {
+        this.reconnectRequiredReasons.set(userId, error.message);
+        throw error;
+      }
+      // On 401 UNAUTHENTICATED (stale/revoked access token despite unexpired timestamp), force one refresh.
+      if (error instanceof AppError && error.code === "GMAIL_RECONNECT_REQUIRED") {
+        const refreshed = await this.ensureValidAccessToken(userId, requiredScope, {
+          forceRefresh: true,
+        });
+        try {
+          const result = await run(refreshed);
+          this.reconnectRequiredReasons.delete(userId);
+          return { connection: refreshed.connection, result };
+        } catch (retryErr) {
+          if (
+            retryErr instanceof AppError &&
+            (retryErr.code === "GMAIL_RECONNECT_REQUIRED" || retryErr.code === "GMAIL_MISSING_SCOPE")
+          ) {
+            this.reconnectRequiredReasons.set(userId, retryErr.message);
+          }
+          throw retryErr;
+        }
+      }
+      throw error;
+    }
   }
 
   async createDraft(userId: string, input: CreateGmailDraftRequest): Promise<GmailDraftResponse> {
     await this.assertNotDemoUser(userId);
     const verifiedJobId = await this.verifyOwnedJobId(userId, input.jobId);
-    const { connection, accessToken } = await this.ensureValidAccessToken(
+
+    const { connection, result } = await this.executeWithAccessTokenRetry(
       userId,
       GMAIL_COMPOSE_SCOPE,
+      ({ connection: activeConn, accessToken }) => {
+        const rawMime = buildRawMimeMessage({
+          from: activeConn.gmailEmail,
+          to: input.to,
+          cc: input.cc,
+          bcc: input.bcc,
+          subject: input.subject,
+          textBody: input.body,
+          htmlBody: input.htmlBody,
+        });
+        return this.oauthAdapter.createDraft(accessToken, rawMime);
+      },
     );
-
-    const rawMime = buildRawMimeMessage({
-      from: connection.gmailEmail,
-      to: input.to,
-      cc: input.cc,
-      bcc: input.bcc,
-      subject: input.subject,
-      textBody: input.body,
-      htmlBody: input.htmlBody,
-    });
-
-    const { draftId } = await this.oauthAdapter.createDraft(accessToken, rawMime);
 
     const log = await this.repo.createLog({
       userId,
       jobId: verifiedJobId,
       action: "DRAFT",
-      gmailDraftId: draftId,
+      gmailDraftId: result.draftId,
       recipientEmail: input.to,
       cc: input.cc ?? [],
       bcc: input.bcc ?? [],
@@ -595,7 +859,7 @@ export class GmailService {
     });
 
     return {
-      draftId,
+      draftId: result.draftId,
       gmailEmail: connection.gmailEmail,
       createdAt: log.createdAt.toISOString(),
     };
@@ -624,23 +888,24 @@ export class GmailService {
     }
 
     const task = (async (): Promise<GmailSendResponse> => {
-      const { connection, accessToken } = await this.ensureValidAccessToken(
+      // Only record SENT after Gmail confirms delivery.
+      const { connection, result } = await this.executeWithAccessTokenRetry(
         userId,
         GMAIL_SEND_SCOPE,
+        ({ connection: activeConn, accessToken }) => {
+          const rawMime = buildRawMimeMessage({
+            from: activeConn.gmailEmail,
+            to: input.to,
+            cc: input.cc,
+            bcc: input.bcc,
+            subject: input.subject,
+            textBody: input.body,
+            htmlBody: input.htmlBody,
+          });
+          return this.oauthAdapter.sendMessage(accessToken, rawMime);
+        },
       );
-
-      const rawMime = buildRawMimeMessage({
-        from: connection.gmailEmail,
-        to: input.to,
-        cc: input.cc,
-        bcc: input.bcc,
-        subject: input.subject,
-        textBody: input.body,
-        htmlBody: input.htmlBody,
-      });
-
-      // Only record SENT after Gmail confirms delivery.
-      const { messageId, threadId } = await this.oauthAdapter.sendMessage(accessToken, rawMime);
+      const { messageId, threadId } = result;
 
       try {
         const log = await this.repo.createLog({
@@ -685,12 +950,14 @@ export class GmailService {
   }
 
   async disconnect(userId: string): Promise<void> {
+    this.reconnectRequiredReasons.delete(userId);
+    this.inFlightRefreshes.delete(userId);
     const existing = await this.repo.findByUserId(userId);
     if (!existing) return;
 
     if (this.config.encryptionKey) {
       try {
-        const tokenToRevoke = existing.refreshTokenEncrypted
+        const tokenToRevoke = existing.refreshTokenEncrypted?.trim()
           ? decryptSecret(existing.refreshTokenEncrypted, this.config.encryptionKey)
           : decryptSecret(existing.accessTokenEncrypted, this.config.encryptionKey);
         await this.oauthAdapter.revokeToken(tokenToRevoke);

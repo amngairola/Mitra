@@ -157,7 +157,10 @@ export function EmailComposerView() {
 
   const jobs = jobsQuery.data?.jobs ?? [];
   const selectedJob = selectedJobId ? selectedJobDetailQuery.data : undefined;
-  const isGmailConnected = Boolean(gmailStatusQuery.data?.connected);
+  const isGmailNeedsReconnect = Boolean(
+    gmailStatusQuery.data?.connected && gmailStatusQuery.data?.needsReconnect,
+  );
+  const isGmailConnected = Boolean(gmailStatusQuery.data?.connected && !isGmailNeedsReconnect);
   const gmailEmail = gmailStatusQuery.data?.gmailEmail ?? null;
 
   const {
@@ -414,7 +417,10 @@ export function EmailComposerView() {
         message,
       });
       toast.error(message);
-      if (error instanceof ApiClientError && error.code === "GMAIL_RECONNECT_REQUIRED") {
+      if (
+        error instanceof ApiClientError &&
+        (error.code === "GMAIL_RECONNECT_REQUIRED" || error.code === "GMAIL_MISSING_SCOPE")
+      ) {
         void gmailStatusQuery.refetch();
       }
     }
@@ -468,7 +474,10 @@ export function EmailComposerView() {
         message,
       });
       toast.error(message);
-      if (error instanceof ApiClientError && error.code === "GMAIL_RECONNECT_REQUIRED") {
+      if (
+        error instanceof ApiClientError &&
+        (error.code === "GMAIL_RECONNECT_REQUIRED" || error.code === "GMAIL_MISSING_SCOPE")
+      ) {
         void gmailStatusQuery.refetch();
       }
     }
@@ -529,15 +538,20 @@ export function EmailComposerView() {
           <Mail className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
           <div className="flex flex-1 flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5">
-              <AlertTitle className="text-amber-100">Gmail not connected</AlertTitle>
+              <AlertTitle className="text-amber-100">
+                {isGmailNeedsReconnect ? "Gmail reconnection required" : "Gmail not connected"}
+              </AlertTitle>
               <AlertDescription className="text-amber-200/90">
-                Connect your Gmail account in Settings to save drafts and send emails.
+                {isGmailNeedsReconnect
+                  ? gmailStatusQuery.data?.reconnectReason ||
+                    "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings."
+                  : "Connect your Gmail account in Settings to save drafts and send emails."}
               </AlertDescription>
             </div>
             <Button size="sm" asChild onClick={persistComposerDraft}>
               <Link href="/settings?returnTo=/emails">
                 <Link2 className="h-3.5 w-3.5" />
-                Connect Gmail
+                {isGmailNeedsReconnect ? "Reconnect Gmail" : "Connect Gmail"}
               </Link>
             </Button>
           </div>

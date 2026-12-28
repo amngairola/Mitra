@@ -548,12 +548,16 @@ export function createInMemoryStores() {
     },
     async upsert(userId, data) {
       const now = new Date();
+      const validRefreshToken =
+        typeof data.refreshTokenEncrypted === "string" && data.refreshTokenEncrypted.trim().length > 0
+          ? data.refreshTokenEncrypted
+          : null;
       const existing = gmailConnections.find((g) => g.userId === userId);
       if (existing) {
         existing.gmailEmail = data.gmailEmail;
         existing.accessTokenEncrypted = data.accessTokenEncrypted;
-        if (data.refreshTokenEncrypted !== null) {
-          existing.refreshTokenEncrypted = data.refreshTokenEncrypted;
+        if (validRefreshToken !== null) {
+          existing.refreshTokenEncrypted = validRefreshToken;
         }
         existing.scope = data.scope;
         existing.tokenExpiresAt = data.tokenExpiresAt;
@@ -563,7 +567,11 @@ export function createInMemoryStores() {
       const created: GmailConnectionEntity = {
         id: id("gml"),
         userId,
-        ...data,
+        gmailEmail: data.gmailEmail,
+        accessTokenEncrypted: data.accessTokenEncrypted,
+        refreshTokenEncrypted: validRefreshToken,
+        scope: data.scope,
+        tokenExpiresAt: data.tokenExpiresAt,
         connectedAt: now,
         updatedAt: now,
       };
