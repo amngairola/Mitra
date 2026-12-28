@@ -79,7 +79,7 @@ export function DashboardShell({ children }: DashboardShellProps) {
 
         <footer className="border-t border-border/70 px-4 py-4 sm:px-6 lg:px-8">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
-            <span>Mitra — Personal job application &amp; referral workspace</span>
+            <span>Mitraa — Job application &amp; professional networking workspace</span>
             <Link href="/privacy" className="hover:text-zinc-300 transition-colors">
               Privacy &amp; Security
             </Link>

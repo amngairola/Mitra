@@ -1,4 +1,4 @@
-import type { AuthResponse, PublicUser } from "@applyflow/shared";
+import { planTierSchema, type AuthResponse, type PublicUser } from "@applyflow/shared";
 import type { AuthRepository, UserEntity } from "../../repositories/contracts.js";
 import { AppError } from "../../utils/appError.js";
 import {
@@ -20,6 +20,10 @@ function toPublicUser(user: UserEntity, avatarUrl?: string | null): PublicUser {
     email: user.email,
     authProvider: user.authProvider,
     ...(avatarUrl !== undefined ? { avatarUrl } : {}),
+    isDemo: Boolean(user.isDemo),
+    planTier: planTierSchema.safeParse(user.planTier).success
+      ? planTierSchema.parse(user.planTier)
+      : "FREE",
     createdAt: user.createdAt.toISOString(),
     updatedAt: user.updatedAt.toISOString(),
   };
@@ -37,6 +41,10 @@ export class AuthService {
     private readonly googleVerifier: GoogleTokenVerifier,
     private readonly tokenConfig: TokenConfig = getDefaultTokenConfig(),
   ) {}
+
+  async issueSessionForUser(user: UserEntity, avatarUrl?: string | null): Promise<AuthSessionResult> {
+    return this.issueSession(user, avatarUrl);
+  }
 
   private async issueSession(
     user: UserEntity,

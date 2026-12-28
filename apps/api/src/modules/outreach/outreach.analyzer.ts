@@ -1,4 +1,5 @@
 import type {
+  OutreachAnalysisDTO,
   OutreachPurpose,
   OutreachRelevanceItemDTO,
   OutreachSelectedLinkDTO,
@@ -20,14 +21,26 @@ const REQUIREMENT_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
   { label: "GraphQL", regex: /\bgraphql\b/i },
   { label: "WebSockets / Real-time", regex: /\b(?:socket\.io|websockets?|real[\s-]?time)\b/i },
   { label: "Authentication / OAuth", regex: /\b(?:oauth|jwt|authentication|auth)\b/i },
-  { label: "AI / LLM Workflows", regex: /\b(?:llm|genai|ai|langchain|langgraph|gemini|openai|rag|agent)\b/i },
+  {
+    label: "AI / LLM Workflows",
+    regex: /\b(?:llm|genai|ai|langchain|langgraph|gemini|openai|rag|agent|qwen)\b/i,
+  },
   { label: "Python", regex: /\bpython\b/i },
   { label: "Docker / DevOps", regex: /\b(?:docker|kubernetes|ci\/cd|devops|aws|gcp)\b/i },
-  { label: "DSA / Problem Solving", regex: /\b(?:dsa|data structures|algorithms?|competitive programming|problem[\s-]?solving|leetcode)\b/i },
+  {
+    label: "DSA / Problem Solving",
+    regex: /\b(?:dsa|data structures|algorithms?|competitive programming|problem[\s-]?solving|leetcode)\b/i,
+  },
   { label: "Frontend / UI", regex: /\b(?:frontend|front-end|ui|tailwind|css|accessibility)\b/i },
-  { label: "Backend / Systems", regex: /\b(?:backend|back-end|api design|database|scalable|distributed)\b/i },
+  {
+    label: "Backend / Systems",
+    regex: /\b(?:backend|back-end|api design|database|scalable|distributed)\b/i,
+  },
   { label: "Full-stack", regex: /\b(?:full[\s-]?stack|end[\s-]?to[\s-]?end)\b/i },
 ];
+
+const QUANTIFIED_METRIC_PATTERN =
+  /[^.!?\n]*\b\d+(?:\.\d+)?\s*(?:%|x|ms|s|k\+?|m\+?|users?|requests?|req\/s|apis?|endpoints?|bugs?|tickets?|hours?|days?)\b[^.!?\n]*/gi;
 
 export function extractJobRequirements(
   roleTitle: string | null,
@@ -82,7 +95,8 @@ export function buildRelevanceMap(
 ): OutreachRelevanceItemDTO[] {
   return requirements.map((requirement) => {
     const pattern = REQUIREMENT_PATTERNS.find((p) => p.label === requirement);
-    const regex = pattern?.regex ?? new RegExp(requirement.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    const regex =
+      pattern?.regex ?? new RegExp(requirement.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
 
     const matchingProject = career.projects.find((p) =>
       regex.test(`${p.name} ${p.description} ${p.technologies.join(" ")}`),
@@ -126,6 +140,57 @@ export function buildRelevanceMap(
   });
 }
 
+export function extractQuantifiedAchievements(career: CareerContext, maxItems = 4): string[] {
+  const results: string[] = [];
+  const seen = new Set<string>();
+
+  const sources = [
+    ...career.experience.map((e) => ({ label: e.company, text: e.description })),
+    ...career.projects.map((p) => ({ label: p.name, text: p.description })),
+  ];
+
+  for (const source of sources) {
+    const matches = source.text.match(QUANTIFIED_METRIC_PATTERN) ?? [];
+    for (const raw of matches) {
+      const cleaned = raw.replace(/\s+/g, " ").trim().slice(0, 140);
+      const key = cleaned.toLowerCase();
+      if (cleaned.length < 12 || seen.has(key)) continue;
+      seen.add(key);
+      results.push(`${source.label}: ${cleaned}`);
+      if (results.length >= maxItems) return results;
+    }
+  }
+  return results;
+}
+
+export function analyzeJobToProfileMatch(params: {
+  roleTitle: string | null;
+  requirements: string[];
+  relevanceMap: OutreachRelevanceItemDTO[];
+  rankedProjects: CareerContext["projects"];
+  career: CareerContext;
+}): OutreachAnalysisDTO {
+  const matchedSkills: string[] = [];
+  const gaps: string[] = [];
+
+  for (const item of params.relevanceMap) {
+    if (item.evidence) {
+      matchedSkills.push(item.requirement);
+    } else {
+      gaps.push(item.requirement);
+    }
+  }
+
+  return {
+    role: params.roleTitle,
+    requiredSkills: params.requirements,
+    matchedSkills,
+    relevantProjects: params.rankedProjects.map((p) => p.name),
+    relevantAchievements: extractQuantifiedAchievements(params.career, 4),
+    gaps,
+  };
+}
+
 export function rankProjectsForRole(
   career: CareerContext,
   roleTitle: string | null,
@@ -134,17 +199,24 @@ export function rankProjectsForRole(
   customInstruction?: string,
   maxProjects = 2,
 ): CareerContext["projects"] {
-  const keywords = tokenizeKeywords(`${roleTitle ?? ""} ${description ?? ""} ${customInstruction ?? ""}`);
+  const keywords = tokenizeKeywords(
+    `${roleTitle ?? ""} ${description ?? ""} ${customInstruction ?? ""}`,
+  );
   const roleLower = (roleTitle ?? "").toLowerCase();
   const isBackend = /\b(backend|back-end|api|server|platform|systems)\b/i.test(roleLower);
   const isFrontend = /\b(frontend|front-end|ui|ux|react)\b/i.test(roleLower);
-  const isAi = /\b(ai|ml|llm|genai|agent|machine learning)\b/i.test(`${roleLower} ${description ?? ""}`);
+  const isAi = /\b(ai|ml|llm|genai|agent|machine learning)\b/i.test(
+    `${roleLower} ${description ?? ""}`,
+  );
   const isStartup = purpose === "startup_cold_email" || purpose === "founder_outreach";
 
   const scored = career.projects.map((proj) => {
     const text = `${proj.name} ${proj.description} ${proj.technologies.join(" ")}`;
     let score = scoreTextOverlap(text, keywords) * 3;
-    if (isBackend && /\b(node|express|postgres|redis|api|auth|jwt|oauth|mongodb|database)\b/i.test(text)) {
+    if (
+      isBackend &&
+      /\b(node|express|postgres|redis|api|auth|jwt|oauth|mongodb|database)\b/i.test(text)
+    ) {
       score += 4;
     }
     if (isFrontend && /\b(react|next|tailwind|ui|component|typescript|css)\b/i.test(text)) {
@@ -173,7 +245,12 @@ export function selectRelevantLinks(
 ): OutreachSelectedLinkDTO[] {
   const selected: OutreachSelectedLinkDTO[] = [];
   const seenUrls = new Set<string>();
-  const push = (label: string, url: string | null | undefined, category: string, reason: string) => {
+  const push = (
+    label: string,
+    url: string | null | undefined,
+    category: string,
+    reason: string,
+  ) => {
     if (!url || seenUrls.has(url)) return;
     seenUrls.add(url);
     selected.push({ label, url, category, reason });
@@ -183,8 +260,7 @@ export function selectRelevantLinks(
   const isStartupOrFounder = purpose === "startup_cold_email" || purpose === "founder_outreach";
   const isBackend = /\b(backend|back-end|api|platform|systems|sde)\b/i.test(roleLower);
   const isAi =
-    /\b(ai|llm|genai|ml)\b/i.test(roleLower) ||
-    requirements.includes("AI / LLM Workflows");
+    /\b(ai|llm|genai|ml)\b/i.test(roleLower) || requirements.includes("AI / LLM Workflows");
   const isDsaFocused = requirements.includes("DSA / Problem Solving");
 
   // Always include main Resume URL when available
@@ -194,22 +270,47 @@ export function selectRelevantLinks(
     push("Portfolio", career.links.portfolio ?? career.links.website, "PORTFOLIO", "Shows shipped work");
     push("GitHub", career.links.github, "GITHUB", "Code quality and ownership");
     if (rankedProjects[0]?.projectUrl) {
-      push(`${rankedProjects[0].name} (Live)`, rankedProjects[0].projectUrl, "PROJECT_LIVE", "Most relevant deployed project");
+      push(
+        `${rankedProjects[0].name} (Live)`,
+        rankedProjects[0].projectUrl,
+        "PROJECT_LIVE",
+        "Most relevant deployed project",
+      );
     }
   } else if (isAi) {
     push("GitHub", career.links.github, "GITHUB", "AI implementation code");
-    push("Project Walkthrough", career.links.walkthroughVideo, "WALKTHROUGH_VIDEO", "Walkthrough of relevant AI project");
+    push(
+      "Project Walkthrough",
+      career.links.walkthroughVideo,
+      "WALKTHROUGH_VIDEO",
+      "Walkthrough of relevant AI project",
+    );
     if (rankedProjects[0]?.projectUrl) {
-      push(`${rankedProjects[0].name} (Live)`, rankedProjects[0].projectUrl, "PROJECT_LIVE", "Relevant live project");
+      push(
+        `${rankedProjects[0].name} (Live)`,
+        rankedProjects[0].projectUrl,
+        "PROJECT_LIVE",
+        "Relevant live project",
+      );
     }
   } else if (isBackend) {
     push("GitHub", career.links.github, "GITHUB", "Backend repositories and code");
     if (rankedProjects[0]?.githubUrl) {
-      push(`${rankedProjects[0].name} (Code)`, rankedProjects[0].githubUrl, "PROJECT_GITHUB", "Relevant backend project");
+      push(
+        `${rankedProjects[0].name} (Code)`,
+        rankedProjects[0].githubUrl,
+        "PROJECT_GITHUB",
+        "Relevant backend project",
+      );
     }
     push("Project Walkthrough", career.links.walkthroughVideo, "WALKTHROUGH_VIDEO", "Technical walkthrough");
   } else {
-    push("Portfolio", career.links.portfolio ?? career.links.website, "PORTFOLIO", "Overview of projects and background");
+    push(
+      "Portfolio",
+      career.links.portfolio ?? career.links.website,
+      "PORTFOLIO",
+      "Overview of projects and background",
+    );
     push("GitHub", career.links.github, "GITHUB", "Code samples");
   }
 
@@ -219,11 +320,14 @@ export function selectRelevantLinks(
     push("GeeksforGeeks", career.links.geeksforgeeks, "GEEKSFORGEEKS", "DSA practice profile");
   }
 
-  // LinkedIn is helpful when emailing recruiters/founders and space allows
-  if (selected.length < 4 && (purpose === "recruiter_outreach" || purpose === "founder_outreach" || purpose === "job_application")) {
+  if (
+    selected.length < 4 &&
+    (purpose === "recruiter_outreach" ||
+      purpose === "founder_outreach" ||
+      purpose === "job_application")
+  ) {
     push("LinkedIn", career.links.linkedin, "LINKEDIN", "Professional profile");
   }
 
-  // Cap to keep emails clean and readable
   return selected.slice(0, 4);
 }

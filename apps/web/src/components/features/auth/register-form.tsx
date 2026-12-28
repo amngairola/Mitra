@@ -84,7 +84,7 @@ export function RegisterForm({ isGoogleConfigured = true }: RegisterFormProps) {
       } else {
         setFeedback({
           title: "Connection error",
-          message: "Could not reach the ApplyFlow authentication server.",
+          message: "Could not reach the Mitraa authentication server.",
         });
       }
     } finally {
@@ -217,7 +217,7 @@ export function RegisterForm({ isGoogleConfigured = true }: RegisterFormProps) {
                 htmlFor="accept-terms"
                 className="text-xs font-normal leading-relaxed text-muted-foreground"
               >
-                I agree to create an ApplyFlow account with these details.
+                I agree to create an Mitraa account with these details.
               </Label>
             </div>
             <FormFieldError message={errors.acceptTerms?.message} />

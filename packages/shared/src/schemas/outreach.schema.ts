@@ -23,8 +23,43 @@ export const outreachPurposeSchema = z.enum([
   "referral",
   "follow_up_application",
   "follow_up_assessment",
+  "general",
 ]);
 export type OutreachPurpose = z.infer<typeof outreachPurposeSchema>;
+
+export const outreachToneSchema = z.enum([
+  "professional_direct",
+  "friendly_conversational",
+  "technical_detailed",
+  "startup_focused",
+  "concise_confident",
+]);
+export type OutreachTone = z.infer<typeof outreachToneSchema>;
+
+export const outreachActionSchema = z.enum([
+  "generate",
+  "rewrite",
+  "shorten",
+  "expand",
+  "make_technical",
+  "make_conversational",
+  "improve_subject",
+]);
+export type OutreachAction = z.infer<typeof outreachActionSchema>;
+
+export const emailProviderSchema = z.enum(["qwen", "gemini"]);
+export type EmailProvider = z.infer<typeof emailProviderSchema>;
+
+export const emailFallbackReasonSchema = z.enum([
+  "missing_hf_token",
+  "invalid_hf_token",
+  "model_unavailable",
+  "rate_limited",
+  "timeout",
+  "provider_error",
+  "malformed_output",
+]);
+export type EmailFallbackReason = z.infer<typeof emailFallbackReasonSchema>;
 
 export const outreachModeSchema = z.union([emailOutreachModeSchema, linkedinOutreachModeSchema]);
 export type OutreachMode = z.infer<typeof outreachModeSchema>;
@@ -43,6 +78,8 @@ export const generateOutreachRequestSchema = z
     channel: outreachChannelSchema,
     purpose: outreachPurposeSchema.optional(),
     mode: outreachModeSchema.optional(),
+    tone: outreachToneSchema.optional(),
+    action: outreachActionSchema.optional().default("generate"),
     contactId: z.string().trim().min(1).max(128).nullable().optional(),
     jobId: z.string().trim().min(1).max(128).nullable().optional(),
     companyName: z.string().trim().max(160).optional(),
@@ -53,8 +90,33 @@ export const generateOutreachRequestSchema = z
     recipientDesignation: z.string().trim().max(160).optional(),
     recipientRelationship: z.string().trim().max(200).optional(),
     customInstruction: z.string().trim().max(500).optional(),
+    existingSubject: z.string().trim().max(200).optional(),
+    existingBody: z.string().trim().max(6000).optional(),
+    previousContactDate: z.string().trim().max(64).optional(),
   })
   .superRefine((val, ctx) => {
+    const action = val.action ?? "generate";
+    const isRefinement = action !== "generate";
+
+    if (isRefinement) {
+      if (action === "improve_subject") {
+        if (!val.existingBody?.trim() && !val.existingSubject?.trim()) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["existingSubject"],
+            message: "Provide a subject or draft body to improve the subject line.",
+          });
+        }
+      } else if (!val.existingBody?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["existingBody"],
+          message: "Provide an existing draft body before applying an edit action.",
+        });
+      }
+      return;
+    }
+
     if (val.channel === "linkedin") {
       if (!val.contactId && !val.companyName?.trim()) {
         ctx.addIssue({
@@ -71,7 +133,10 @@ export const generateOutreachRequestSchema = z
         });
       }
     } else {
-      if (!val.contactId && !val.jobId && !val.companyName?.trim()) {
+      const hasGeneralTarget =
+        val.purpose === "general" &&
+        Boolean(val.recipientName?.trim() || val.customInstruction?.trim());
+      if (!val.contactId && !val.jobId && !val.companyName?.trim() && !hasGeneralTarget) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["companyName"],
@@ -88,7 +153,7 @@ export const generateOutreachRequestSchema = z
     }
   });
 
-export type GenerateOutreachRequest = z.infer<typeof generateOutreachRequestSchema>;
+export type GenerateOutreachRequest = z.input<typeof generateOutreachRequestSchema>;
 
 export interface OutreachAlternativeDTO {
   id: string;
@@ -111,11 +176,33 @@ export interface OutreachRelevanceItemDTO {
   evidence: string | null;
 }
 
+export interface OutreachAnalysisDTO {
+  role: string | null;
+  requiredSkills: string[];
+  matchedSkills: string[];
+  relevantProjects: string[];
+  relevantAchievements: string[];
+  gaps: string[];
+}
+
 export interface GenerateOutreachResponse {
   channel: OutreachChannel;
   purpose: OutreachPurpose;
+  type: OutreachPurpose;
   mode: OutreachMode;
+  tone: OutreachTone;
+  action: OutreachAction;
+  provider: EmailProvider;
+  fallbackUsed: boolean;
+  fallbackReason: EmailFallbackReason | null;
+  requestId: string;
+  subject: string | null;
+  body: string;
   alternatives: OutreachAlternativeDTO[];
+  includedFacts: string[];
+  omittedFacts: string[];
+  warnings: string[];
+  analysis: OutreachAnalysisDTO;
   contextSummary: {
     company: string;
     role: string | null;

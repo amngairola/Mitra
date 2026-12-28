@@ -9,7 +9,7 @@ export const activityService = {
     const [jobsRes, referralsRes, gmailLogs, profile] = await Promise.all([
       jobsService.list({ page: 1, limit: 25, sort: "newest" }, signal),
       referralsService.list({ page: 1, limit: 25 }, signal),
-      gmailService.listLogs(signal),
+      gmailService.listLogs(undefined, signal),
       profileService.get(signal),
     ]);
 

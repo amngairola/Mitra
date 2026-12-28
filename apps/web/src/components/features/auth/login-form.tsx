@@ -1,8 +1,8 @@
 "use client";
 
-import type { ApiErrorResponse } from "@applyflow/shared";
+import { DEMO_LOGIN_CREDENTIALS, type ApiErrorResponse } from "@applyflow/shared";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { AlertCircle, Eye, Loader2, Sparkles } from "lucide-react";
 import { signIn } from "next-auth/react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -20,6 +20,7 @@ import { ApiClientError } from "@/lib/api-client";
 import { loginSchema, type LoginFormValues } from "@/lib/schemas/auth.schema";
 import { useAuth } from "@/providers/auth-provider";
 import { authService } from "@/services/auth.service";
+import { demoService } from "@/services/demo.service";
 
 function getSafeNextPath(raw: string | null): string {
   if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/dashboard";
@@ -165,9 +166,30 @@ export function LoginForm({ isGoogleConfigured = true }: LoginFormProps) {
       } else {
         setFeedback({
           title: "Connection error",
-          message: "Could not reach the ApplyFlow authentication server.",
+          message: "Could not reach the Mitraa authentication server.",
         });
       }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDemoLogin = async () => {
+    if (isSubmitting || isGoogleLoading) return;
+    setFeedback(null);
+    setIsSubmitting(true);
+    try {
+      const auth = await demoService.loginAsDemo();
+      setSession(auth);
+      router.replace("/dashboard");
+    } catch (error) {
+      setFeedback({
+        title: "Demo unavailable",
+        message:
+          error instanceof ApiClientError
+            ? error.message
+            : "Could not start the demo session right now.",
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -197,9 +219,9 @@ export function LoginForm({ isGoogleConfigured = true }: LoginFormProps) {
   return (
     <Card className="border-border bg-card">
       <CardHeader className="space-y-1.5">
-        <CardTitle className="text-xl">Sign in to ApplyFlow</CardTitle>
+        <CardTitle className="text-xl">Sign in to Mitraa</CardTitle>
         <CardDescription>
-          Continue with Google or sign in with your ApplyFlow email and password.
+          Continue with Google or sign in with your Mitraa email and password.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -281,7 +303,37 @@ export function LoginForm({ isGoogleConfigured = true }: LoginFormProps) {
           </Button>
         </form>
 
-        <div className="flex items-center justify-center pt-2 text-xs text-muted-foreground">
+        <div className="space-y-3 border-t border-border pt-4">
+          <p className="text-center text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+            Recruiter Preview
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isSubmitting || isGoogleLoading}
+              onClick={() => void handleDemoLogin()}
+              className="w-full"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              Explore Recruiter Demo
+            </Button>
+            <Button asChild variant="ghost" size="sm" className="w-full border border-border/70">
+              <Link href="/guest">
+                <Eye className="h-3.5 w-3.5" />
+                Continue as Guest
+              </Link>
+            </Button>
+          </div>
+          <p className="text-center text-[10px] text-zinc-500">
+            Demo credentials (sample data only):{" "}
+            <span className="font-mono text-zinc-400">{DEMO_LOGIN_CREDENTIALS.email}</span> /{" "}
+            <span className="font-mono text-zinc-400">{DEMO_LOGIN_CREDENTIALS.password}</span>
+          </p>
+        </div>
+
+        <div className="flex items-center justify-center pt-1 text-xs text-muted-foreground">
           <span>
             New here?{" "}
             <Link href="/register" className="font-medium text-primary hover:underline">

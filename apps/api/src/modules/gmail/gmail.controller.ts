@@ -10,12 +10,13 @@ export function createGmailController(gmailService: GmailService) {
   };
 
   const logs: RequestHandler = async (req, res) => {
-    const result = await gmailService.listLogs(getAuthenticatedUserId(req));
+    const jobId = typeof req.query.jobId === "string" && req.query.jobId.trim() ? req.query.jobId.trim() : undefined;
+    const result = await gmailService.listLogs(getAuthenticatedUserId(req), 50, jobId);
     res.status(200).json({ logs: result });
   };
 
   const connect: RequestHandler = async (req, res) => {
-    const authorizationUrl = gmailService.createConnectUrl(getAuthenticatedUserId(req));
+    const authorizationUrl = await gmailService.createConnectUrl(getAuthenticatedUserId(req));
     res.status(200).json({ authorizationUrl });
   };
 

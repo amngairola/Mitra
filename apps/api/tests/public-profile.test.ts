@@ -366,4 +366,121 @@ describe("Public Career Profile & Portfolio API", () => {
     }
     expect(lastStatus).toBe(429);
   });
+
+  it("auto-populates suggestedDraft safely, preserves manual overrides on sync, supports customization & enforces tier gating", async () => {
+    const dev = await registerUser("Priya Nair", "priya-private@example.com");
+
+    await request(app).put("/api/profile").set(dev.auth).send({
+      summary: "Original Career Profile summary.",
+      preferredRoles: ["Backend Engineer", "Platform Engineer"],
+      location: "Bengaluru",
+      availability: "Immediate",
+    });
+    await request(app).post("/api/profile/skills").set(dev.auth).send({ name: "Node.js" });
+    await request(app).post("/api/profile/skills").set(dev.auth).send({ name: "PostgreSQL" });
+    const proj1 = (
+      await request(app).post("/api/profile/projects").set(dev.auth).send({
+        name: "PayFlow",
+        description: "Payment orchestration engine.",
+        technologies: ["Node.js", "PostgreSQL"],
+        projectUrl: "https://payflow.example.com",
+      })
+    ).body.project.id as string;
+    await request(app).post("/api/profile/links").set(dev.auth).send({
+      label: "GitHub",
+      url: "https://github.com/priya",
+      category: "GITHUB",
+      isActive: true,
+    });
+    await request(app).post("/api/profile/links").set(dev.auth).send({
+      label: "Resume PDF",
+      url: "https://resume.example.com/priya.pdf",
+      category: "RESUME",
+      isActive: true,
+    });
+
+    // 1. GET /me auto-populates suggestedDraft without exposing private email, phone, or resume link
+    const me = await request(app).get("/api/public-profile/me").set(dev.auth);
+    expect(me.status).toBe(200);
+    expect(me.body.settings).toBeNull();
+    expect(me.body.suggestedDraft.headline).toBe("Backend Engineer | Platform Engineer");
+    expect(me.body.suggestedDraft.about).toBe("Original Career Profile summary.");
+    expect(me.body.suggestedDraft.visibleSections.projects).toBe(true);
+    expect(me.body.suggestedDraft.visibleSections.skills).toBe(true);
+    expect(me.body.suggestedDraft.visibleSections.contactEmail).toBe(false);
+    expect(me.body.suggestedDraft.visibleSections.contactPhone).toBe(false);
+    expect(me.body.suggestedDraft.visibleSections.resumeLink).toBe(false);
+    expect(me.body.suggestedDraft.featuredProjectIds).toContain(proj1);
+    expect(me.body.completeness.score).toBeGreaterThanOrEqual(70);
+
+    // 2. FREE user blocked server-side from saving PRO/BUSINESS template
+    const blocked = await request(app).put("/api/public-profile/me").set(dev.auth).send({
+      slug: "priya-nair",
+      templateId: "bento",
+    });
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.error.code).toBe("TEMPLATE_UPGRADE_REQUIRED");
+
+    // 3. Save manual overrides + customization + certs + achievements + opt-in phone
+    const saved = await request(app)
+      .put("/api/public-profile/me")
+      .set(dev.auth)
+      .send({
+        slug: "priya-nair",
+        templateId: "profile-card",
+        theme: "obsidian",
+        accentColor: "emerald",
+        fontFamily: "serif",
+        displayName: "Priya N.",
+        headline: "Custom Staff Backend Headline",
+        about: "Custom public portfolio intro.",
+        publicPhone: "+91 98765 43210",
+        showPhone: true,
+        certifications: [{ title: "AWS Solutions Architect", issuer: "AWS", date: "2025" }],
+        achievements: [{ title: "Reduced p99 latency", metric: "42%" }],
+        visibleSections: {
+          ...me.body.suggestedDraft.visibleSections,
+          certifications: true,
+          achievements: true,
+          contactPhone: true,
+        },
+      });
+    expect(saved.status).toBe(200);
+    expect(saved.body.settings.overriddenFields).toContain("headline");
+    expect(saved.body.settings.overriddenFields).toContain("about");
+    expect(saved.body.settings.overriddenFields).toContain("displayName");
+    expect(saved.body.settings.accentColor).toBe("emerald");
+    expect(saved.body.settings.fontFamily).toBe("serif");
+
+    // 4. Add a new project & update Career Profile summary, then explicitly sync
+    await request(app).put("/api/profile").set(dev.auth).send({
+      summary: "Updated private summary in Career Profile.",
+    });
+    await request(app).post("/api/profile/projects").set(dev.auth).send({
+      name: "QueueLite",
+      description: "Lightweight job runner.",
+      technologies: ["TypeScript"],
+    });
+    await request(app).post("/api/public-profile/publish").set(dev.auth);
+
+    const syncRes = await request(app).post("/api/public-profile/sync").set(dev.auth);
+    expect(syncRes.status).toBe(200);
+    expect(syncRes.body.diff.addedProjects).toBe(1);
+    expect(syncRes.body.settings.headline).toBe("Custom Staff Backend Headline");
+    expect(syncRes.body.settings.about).toBe("Custom public portfolio intro.");
+    expect(syncRes.body.settings.displayName).toBe("Priya N.");
+    expect(syncRes.body.diff.preservedOverrides).toContain("headline");
+
+    // 5. Public portfolio exposes only approved fields (phone opt-in respected, account email stripped)
+    const pub = await request(app).get("/api/public-profile/priya-nair");
+    expect(pub.status).toBe(200);
+    expect(pub.body.portfolio.name).toBe("Priya N.");
+    expect(pub.body.portfolio.headline).toBe("Custom Staff Backend Headline");
+    expect(pub.body.portfolio.contactPhone).toBe("+91 98765 43210");
+    expect(pub.body.portfolio.contactEmail).toBeNull();
+    expect(pub.body.portfolio.certifications).toHaveLength(1);
+    expect(pub.body.portfolio.achievements).toHaveLength(1);
+    expect(pub.body.portfolio.projects.map((p: { name: string }) => p.name)).toContain("QueueLite");
+    expect(JSON.stringify(pub.body)).not.toContain("priya-private@example.com");
+  });
 });

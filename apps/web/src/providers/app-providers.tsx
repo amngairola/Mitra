@@ -3,8 +3,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Toaster } from "sonner";
-import { AuthProvider } from "@/providers/auth-provider";
+import { ServerWakeupMonitor } from "@/components/shared/server-wakeup-monitor";
+import { ApiClientError } from "@/lib/api-client";
 import { QUERY_CACHE_POLICY } from "@/lib/query-config";
+import { AuthProvider } from "@/providers/auth-provider";
 
 interface AppProvidersProps {
   children: ReactNode;
@@ -19,7 +21,18 @@ export function AppProviders({ children }: AppProvidersProps) {
             staleTime: QUERY_CACHE_POLICY.default.staleTime,
             gcTime: QUERY_CACHE_POLICY.default.gcTime,
             refetchOnWindowFocus: false,
-            retry: 1,
+            retry: (failureCount, error) => {
+              if (
+                error instanceof ApiClientError &&
+                error.status >= 400 &&
+                error.status < 500 &&
+                error.status !== 408 &&
+                error.status !== 429
+              ) {
+                return false;
+              }
+              return failureCount < 1;
+            },
           },
         },
       }),
@@ -28,6 +41,7 @@ export function AppProviders({ children }: AppProvidersProps) {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
+        <ServerWakeupMonitor />
         {children}
         <Toaster
           theme="dark"

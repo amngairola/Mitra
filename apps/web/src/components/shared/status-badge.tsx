@@ -1,14 +1,15 @@
-import type { JobStatus as ApiJobStatus } from "@applyflow/shared";
+import type { JobEmailStatus, JobStatus as ApiJobStatus } from "@applyflow/shared";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 export const JOB_STATUS_LABELS: Record<ApiJobStatus, string> = {
-  SAVED: "Saved",
+  SAVED: "Not Applied",
   READY_TO_APPLY: "Ready to Apply",
   APPLIED: "Applied",
   INTERVIEW: "Interview",
   OFFER: "Offer",
   REJECTED: "Rejected",
+  WITHDRAWN: "Withdrawn",
   ARCHIVED: "Archived",
 };
 
@@ -17,7 +18,7 @@ const API_JOB_STATUS_CONFIG: Record<
   { label: string; className: string; dotClassName: string }
 > = {
   SAVED: {
-    label: "Saved",
+    label: "Not Applied",
     className: "border-zinc-600/40 bg-zinc-800/70 text-zinc-200",
     dotClassName: "bg-zinc-400",
   },
@@ -46,6 +47,11 @@ const API_JOB_STATUS_CONFIG: Record<
     className: "border-red-500/35 bg-red-500/15 text-red-300",
     dotClassName: "bg-red-400",
   },
+  WITHDRAWN: {
+    label: "Withdrawn",
+    className: "border-slate-600/50 bg-slate-800/70 text-slate-300",
+    dotClassName: "bg-slate-400",
+  },
   ARCHIVED: {
     label: "Archived",
     className: "border-zinc-700/60 bg-zinc-900 text-zinc-400",
@@ -65,6 +71,30 @@ export function JobStatusBadge({
     <Badge className={cn(config.className, className)}>
       <span className={cn("h-1.5 w-1.5 rounded-full", config.dotClassName)} />
       {config.label}
+    </Badge>
+  );
+}
+
+const EMAIL_STATUS_CONFIG: Record<
+  JobEmailStatus,
+  { label: string; variant: "outline" | "warning" | "success" }
+> = {
+  NOT_SENT: { label: "Email: Not sent", variant: "outline" },
+  DRAFT: { label: "Email: Draft", variant: "warning" },
+  SENT: { label: "Email: Sent", variant: "success" },
+};
+
+export function JobEmailStatusBadge({
+  status,
+  className,
+}: {
+  status?: JobEmailStatus;
+  className?: string;
+}) {
+  const resolved = EMAIL_STATUS_CONFIG[status ?? "NOT_SENT"];
+  return (
+    <Badge variant={resolved.variant} className={cn("text-[10px]", className)}>
+      {resolved.label}
     </Badge>
   );
 }

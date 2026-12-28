@@ -1,9 +1,12 @@
 "use client";
 
 import type {
+  EmailProvider,
   GenerateOutreachResponse,
+  OutreachAction,
   OutreachAlternativeDTO,
   OutreachPurpose,
+  OutreachTone,
 } from "@applyflow/shared";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
@@ -25,8 +28,14 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
+import { ContactDiscoveryPanel } from "@/components/features/emails/contact-discovery-panel";
 import { EmailApprovalDialog } from "@/components/features/emails/email-approval-dialog";
-import { ToneSelector } from "@/components/features/emails/tone-selector";
+import {
+  EmailProviderBadge,
+  mapOutreachToneToTemplateTone,
+  OutreachToneSelector,
+  RefinementActionBar,
+} from "@/components/features/emails/outreach-controls";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
 import { FormFieldError } from "@/components/shared/form-field-error";
@@ -70,8 +79,10 @@ const PURPOSE_OPTIONS: ReadonlyArray<{ value: OutreachPurpose; label: string }> 
   { value: "job_application", label: "Direct job application" },
   { value: "recruiter_outreach", label: "Recruiter outreach" },
   { value: "founder_outreach", label: "Founder outreach" },
+  { value: "referral", label: "Referral request" },
   { value: "follow_up_application", label: "Follow-up after application" },
   { value: "follow_up_assessment", label: "Follow-up after assessment" },
+  { value: "general", label: "General professional email" },
 ];
 
 function createIdempotencyKey(): string {
@@ -96,13 +107,26 @@ export function EmailComposerView() {
 
   const [selectedJobId, setSelectedJobId] = useState<string>(jobIdFromQuery ?? "");
   const [purpose, setPurpose] = useState<OutreachPurpose>("startup_cold_email");
+  const [outreachTone, setOutreachTone] = useState<OutreachTone>("professional_direct");
   const [companyOverride, setCompanyOverride] = useState("");
   const [roleOverride, setRoleOverride] = useState("");
   const [recipientName, setRecipientName] = useState("");
+  const [ccInput, setCcInput] = useState("");
+  const [bccInput, setBccInput] = useState("");
+  const [showCcBcc, setShowCcBcc] = useState(false);
   const [customInstruction, setCustomInstruction] = useState("");
   const [generatedMeta, setGeneratedMeta] = useState<GenerateOutreachResponse["contextSummary"] | null>(null);
+  const [generatedProvider, setGeneratedProvider] = useState<EmailProvider | null>(null);
+  const [generatedWarnings, setGeneratedWarnings] = useState<string[]>([]);
+  const [generatedOmittedFacts, setGeneratedOmittedFacts] = useState<string[]>([]);
+  const [activeAction, setActiveAction] = useState<OutreachAction | null>(null);
   const [alternatives, setAlternatives] = useState<OutreachAlternativeDTO[]>([]);
   const [selectedAltId, setSelectedAltId] = useState<string | null>(null);
+  const [hasManualEdits, setHasManualEdits] = useState(false);
+  const [pendingOverwrite, setPendingOverwrite] = useState<{
+    label: string;
+    run: () => void;
+  } | null>(null);
   const [aiFeedback, setAiFeedback] = useState<string | null>(null);
   const [approvalOpen, setApprovalOpen] = useState(false);
   const [pendingSendValues, setPendingSendValues] = useState<EmailComposerFormValues | null>(null);
@@ -184,49 +208,94 @@ export function EmailComposerView() {
     setRoleOverride(selectedJob.role);
   }, [selectedJob]);
 
-  const handleToneChange = (nextTone: EmailTone) => {
-    setValue("tone", nextTone);
+  const handleOutreachToneChange = (nextTone: OutreachTone) => {
+    setOutreachTone(nextTone);
+    const mapped: EmailTone = mapOutreachToneToTemplateTone(nextTone);
+    setValue("tone", mapped);
+  };
+
+  const applyDraftOverwrite = (label: string, run: () => void) => {
+    if (hasManualEdits && (currentBody.trim() || currentSubject.trim())) {
+      setPendingOverwrite({ label, run });
+      return;
+    }
+    setPendingOverwrite(null);
+    run();
   };
 
   const handleLoadTemplate = () => {
+    const templateTone = mapOutreachToneToTemplateTone(outreachTone);
     const regenerated = buildApplicationEmailTemplate({
-      tone,
+      tone: templateTone,
       company: companyOverride.trim() || selectedJob?.company || "your target company",
       jobTitle: roleOverride.trim() || selectedJob?.role || "the open role",
       candidateName,
     });
     setValue("subject", regenerated.subject, { shouldValidate: true });
     setValue("body", regenerated.body, { shouldValidate: true });
-    toast.info(`Loaded ${tone} starter template.`);
+    setGeneratedProvider(null);
+    setGeneratedWarnings([]);
+    setGeneratedOmittedFacts([]);
+    setHasManualEdits(false);
+    setPendingOverwrite(null);
+    toast.info(`Loaded ${templateTone} starter template.`);
   };
 
-  const handleGenerate = async () => {
+  const runGenerateOrRefine = async (action: OutreachAction) => {
     const targetCompany = (companyOverride.trim() || selectedJob?.company || "").trim();
-    if (!selectedJob && !targetCompany) {
-      setAiFeedback("Select a saved job or enter a target company name before generating.");
+    const isRefinement = action !== "generate";
+    const isGeneralReady =
+      purpose === "general" && Boolean(recipientName.trim() || customInstruction.trim());
+
+    if (!isRefinement && !selectedJob && !targetCompany && !isGeneralReady) {
+      setAiFeedback(
+        purpose === "general"
+          ? "Add a recipient name, company, or custom focus before generating."
+          : "Select a saved job or enter a target company name before generating.",
+      );
       return;
     }
     setAiFeedback(null);
+    setPendingOverwrite(null);
+    setActiveAction(action);
     try {
       const result = await generateOutreach.mutateAsync({
         channel: "email",
         purpose,
+        tone: outreachTone,
+        action,
         jobId: selectedJob?.id ?? null,
         companyName: targetCompany || undefined,
         roleTitle: roleOverride.trim() || selectedJob?.role || undefined,
         recipientName: recipientName.trim() || undefined,
         customInstruction: customInstruction.trim() || undefined,
+        ...(isRefinement
+          ? {
+              existingSubject: currentSubject.trim() || undefined,
+              existingBody: currentBody.trim() || undefined,
+            }
+          : {}),
       });
 
       setAlternatives(result.alternatives);
       setGeneratedMeta(result.contextSummary);
+      setGeneratedProvider(result.provider);
+      setGeneratedWarnings(result.warnings ?? []);
+      setGeneratedOmittedFacts(result.omittedFacts ?? []);
       const first = result.alternatives[0];
       if (first) {
         setSelectedAltId(first.id);
         setValue("subject", first.subject ?? "", { shouldValidate: true });
-        setValue("body", first.body, { shouldValidate: true });
+        if (action !== "improve_subject") {
+          setValue("body", first.body, { shouldValidate: true });
+        }
+        setHasManualEdits(false);
       }
-      toast.success(`Generated ${result.alternatives.length} personalized email alternatives.`);
+      toast.success(
+        action === "generate"
+          ? `Generated ${result.alternatives.length} personalized email alternatives.`
+          : `Updated draft (${action.replace(/_/g, " ")}).`,
+      );
     } catch (error) {
       const message =
         error instanceof ApiClientError
@@ -234,14 +303,36 @@ export function EmailComposerView() {
           : "Unable to generate personalized emails right now. You can still edit manually or use a starter template.";
       setAiFeedback(message);
       toast.error(message);
+    } finally {
+      setActiveAction(null);
     }
   };
 
-  const selectAlternative = (alt: OutreachAlternativeDTO) => {
-    setSelectedAltId(alt.id);
-    setValue("subject", alt.subject ?? "", { shouldValidate: true });
-    setValue("body", alt.body, { shouldValidate: true });
+  const handleGenerate = () => {
+    if (alternatives.length > 0) {
+      applyDraftOverwrite("Regenerating will replace your current edits.", () => {
+        void runGenerateOrRefine("generate");
+      });
+      return;
+    }
+    void runGenerateOrRefine("generate");
   };
+
+  const selectAlternative = (alt: OutreachAlternativeDTO) => {
+    if (alt.id === selectedAltId) return;
+    applyDraftOverwrite("Switching alternatives will replace your current edits.", () => {
+      setSelectedAltId(alt.id);
+      setValue("subject", alt.subject ?? "", { shouldValidate: true });
+      setValue("body", alt.body, { shouldValidate: true });
+      setHasManualEdits(false);
+    });
+  };
+
+  const parseEmailList = (raw: string): string[] =>
+    raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
 
   const onSaveGmailDraft = handleSubmit(async (values) => {
     if (!isGmailConnected) {
@@ -249,9 +340,14 @@ export function EmailComposerView() {
       return;
     }
     setDeliveryFeedback(null);
+    const cc = parseEmailList(ccInput);
+    const bcc = parseEmailList(bccInput);
     try {
       const result = await createGmailDraft.mutateAsync({
         to: values.recipientEmail,
+        ...(cc.length > 0 ? { cc } : {}),
+        ...(bcc.length > 0 ? { bcc } : {}),
+        ...(selectedJobId ? { jobId: selectedJobId } : {}),
         subject: values.subject,
         body: values.body,
       });
@@ -289,9 +385,14 @@ export function EmailComposerView() {
   const onConfirmSend = async () => {
     if (!pendingSendValues) return;
     setDeliveryFeedback(null);
+    const cc = parseEmailList(ccInput);
+    const bcc = parseEmailList(bccInput);
     try {
       const result = await sendGmailEmail.mutateAsync({
         to: pendingSendValues.recipientEmail,
+        ...(cc.length > 0 ? { cc } : {}),
+        ...(bcc.length > 0 ? { bcc } : {}),
+        ...(selectedJobId ? { jobId: selectedJobId } : {}),
         subject: pendingSendValues.subject,
         body: pendingSendValues.body,
         idempotencyKey: sendKeyRef.current,
@@ -519,9 +620,46 @@ export function EmailComposerView() {
               />
             </div>
 
+            {pendingOverwrite && (
+              <Alert className="border-amber-500/35 bg-amber-500/10 text-amber-100">
+                <AlertCircle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+                <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
+                  <AlertDescription className="text-amber-100">
+                    {pendingOverwrite.label}
+                  </AlertDescription>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => setPendingOverwrite(null)}
+                    >
+                      Keep editing
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => {
+                        const fn = pendingOverwrite.run;
+                        setPendingOverwrite(null);
+                        fn();
+                      }}
+                    >
+                      Replace edits
+                    </Button>
+                  </div>
+                </div>
+              </Alert>
+            )}
+
             {alternatives.length > 0 && (
               <div className="space-y-2.5">
-                <Label>Generated alternatives</Label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label>Generated alternatives</Label>
+                  <EmailProviderBadge provider={generatedProvider} />
+                </div>
                 <div className="grid gap-3 md:grid-cols-3">
                   {alternatives.map((alt) => (
                     <button
@@ -608,6 +746,24 @@ export function EmailComposerView() {
                   </div>
                 )}
 
+                {generatedWarnings.length > 0 && (
+                  <div className="space-y-0.5 border-t border-border/70 pt-2 text-[11px] text-amber-200/90">
+                    <p className="font-medium text-amber-200">Quality checks:</p>
+                    {generatedWarnings.slice(0, 3).map((warning) => (
+                      <p key={warning}>• {warning}</p>
+                    ))}
+                  </div>
+                )}
+
+                {generatedOmittedFacts.length > 0 && (
+                  <div className="space-y-0.5 border-t border-border/70 pt-2 text-[11px] text-zinc-400">
+                    <p className="font-medium text-zinc-300">Omitted unverified or optional items:</p>
+                    {generatedOmittedFacts.slice(0, 2).map((fact) => (
+                      <p key={fact}>• {fact}</p>
+                    ))}
+                  </div>
+                )}
+
                 {generatedMeta.missingProfileHints.length > 0 && (
                   <div className="space-y-0.5 border-t border-border/70 pt-2 text-[11px] text-zinc-400">
                     <p className="font-medium text-zinc-300">To make drafts stronger:</p>
@@ -619,8 +775,17 @@ export function EmailComposerView() {
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <Label htmlFor="composer-recipient">Recipient email *</Label>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="composer-recipient">Recipient email *</Label>
+                <button
+                  type="button"
+                  onClick={() => setShowCcBcc((prev) => !prev)}
+                  className="text-[11px] font-medium text-primary hover:underline"
+                >
+                  {showCcBcc ? "Hide CC / BCC" : "+ Add CC / BCC"}
+                </button>
+              </div>
               <Input
                 id="composer-recipient"
                 type="email"
@@ -628,19 +793,58 @@ export function EmailComposerView() {
                 {...register("recipientEmail")}
               />
               <FormFieldError message={errors.recipientEmail?.message} />
+              {showCcBcc && (
+                <div className="grid gap-3 pt-1 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="composer-cc" className="text-xs text-muted-foreground">
+                      CC (comma-separated)
+                    </Label>
+                    <Input
+                      id="composer-cc"
+                      value={ccInput}
+                      onChange={(e) => setCcInput(e.target.value)}
+                      placeholder="recruiter@company.com"
+                      className="text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="composer-bcc" className="text-xs text-muted-foreground">
+                      BCC (comma-separated)
+                    </Label>
+                    <Input
+                      id="composer-bcc"
+                      value={bccInput}
+                      onChange={(e) => setBccInput(e.target.value)}
+                      placeholder="Optional"
+                      className="text-xs"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">
-              <Label>Template tone</Label>
-              <ToneSelector value={tone} onChange={handleToneChange} />
+              <Label>Writing tone</Label>
+              <OutreachToneSelector value={outreachTone} onChange={handleOutreachToneChange} />
             </div>
+
+            <RefinementActionBar
+              channel="email"
+              disabled={isGenerating}
+              activeAction={activeAction}
+              hasBody={Boolean(currentBody.trim())}
+              hasSubject={Boolean(currentSubject.trim())}
+              onRefine={(action) => void runGenerateOrRefine(action)}
+            />
 
             <div className="space-y-1.5">
               <Label htmlFor="composer-subject">Subject *</Label>
               <Input
                 id="composer-subject"
                 placeholder="e.g., Building full-stack systems — Role at Company"
-                {...register("subject")}
+                {...register("subject", {
+                  onChange: () => setHasManualEdits(true),
+                })}
               />
               <FormFieldError message={errors.subject?.message} />
             </div>
@@ -668,7 +872,9 @@ export function EmailComposerView() {
                 rows={11}
                 placeholder="Generate personalized alternatives or write your email here…"
                 className="font-mono text-[13px] leading-relaxed"
-                {...register("body")}
+                {...register("body", {
+                  onChange: () => setHasManualEdits(true),
+                })}
               />
               <FormFieldError message={errors.body?.message} />
             </div>
@@ -709,7 +915,31 @@ export function EmailComposerView() {
           </CardContent>
         </Card>
 
-        <Card className="h-fit">
+        <div className="space-y-6 h-fit">
+          <ContactDiscoveryPanel
+            company={companyOverride.trim() || selectedJob?.company || ""}
+            jobId={selectedJobId || undefined}
+            jobUrl={selectedJob?.jobUrl ?? null}
+            onSelectRecipient={(email, mode) => {
+              if (mode === "to") {
+                setValue("recipientEmail", email, { shouldValidate: true });
+                toast.success(`Set recipient to ${email}`);
+              } else {
+                setShowCcBcc(true);
+                setCcInput((prev) => {
+                  const list = prev
+                    .split(",")
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  if (list.includes(email)) return prev;
+                  return [...list, email].join(", ");
+                });
+                toast.success(`Added ${email} to CC`);
+              }
+            }}
+          />
+
+          <Card className="h-fit">
           <CardHeader>
             <CardTitle>Recent Gmail Activity</CardTitle>
             <CardDescription>Drafts and emails sent through your connected account.</CardDescription>
@@ -767,6 +997,7 @@ export function EmailComposerView() {
             )}
           </CardContent>
         </Card>
+        </div>
       </div>
 
       <EmailApprovalDialog

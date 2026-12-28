@@ -1,8 +1,15 @@
 import type {
   AuthProvider,
+  ContactVerificationStatus,
   DuplicateMatchReason,
   JobSourceType,
   JobStatus,
+  PlanTier,
+  PortfolioAccentColor,
+  PortfolioFontFamily,
+  PortfolioOverridableField,
+  PortfolioTemplateId,
+  PortfolioTheme,
   ProfessionalLinkCategory,
   ProfileMediaType,
   ReferralSourceType,
@@ -15,6 +22,8 @@ export interface UserEntity {
   passwordHash: string | null;
   authProvider: AuthProvider;
   googleId: string | null;
+  isDemo?: boolean;
+  planTier?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -152,13 +161,42 @@ export interface GmailConnectionEntity {
 export interface GmailMessageLogEntity {
   id: string;
   userId: string;
+  jobId?: string | null;
   action: "DRAFT" | "SENT";
   idempotencyKey: string | null;
   gmailDraftId: string | null;
   gmailMessageId: string | null;
   recipientEmail: string;
+  cc?: string[];
+  bcc?: string[];
   subject: string;
   createdAt: Date;
+}
+
+export interface DiscoveredContactEntity {
+  id: string;
+  userId: string;
+  jobId: string | null;
+  company: string;
+  domain: string;
+  name: string | null;
+  designation: string;
+  email: string;
+  sourceUrl: string;
+  verificationStatus: ContactVerificationStatus;
+  confidenceScore: number;
+  discoveredAt: Date;
+}
+
+export interface DiscoveredContactRepository {
+  listByUser(
+    userId: string,
+    filter?: { company?: string; jobId?: string },
+  ): Promise<DiscoveredContactEntity[]>;
+  upsertMany(
+    userId: string,
+    items: Array<Omit<DiscoveredContactEntity, "id" | "userId" | "discoveredAt">>,
+  ): Promise<DiscoveredContactEntity[]>;
 }
 
 export type RefreshRotationResult =
@@ -178,6 +216,8 @@ export interface AuthRepository {
     passwordHash: string | null;
     authProvider: AuthProvider;
     googleId?: string | null;
+    isDemo?: boolean;
+    planTier?: PlanTier;
   }): Promise<UserEntity>;
   storeRefreshToken(input: {
     userId: string;
@@ -380,14 +420,17 @@ export interface GmailRepository {
     userId: string,
     idempotencyKey: string,
   ): Promise<GmailMessageLogEntity | null>;
-  listLogs?(userId: string, limit?: number): Promise<GmailMessageLogEntity[]>;
+  listLogs?(userId: string, limit?: number, jobId?: string): Promise<GmailMessageLogEntity[]>;
   createLog(data: {
     userId: string;
+    jobId?: string | null;
     action: "DRAFT" | "SENT";
     idempotencyKey?: string | null;
     gmailDraftId?: string | null;
     gmailMessageId?: string | null;
     recipientEmail: string;
+    cc?: string[];
+    bcc?: string[];
     subject: string;
   }): Promise<GmailMessageLogEntity>;
 }
@@ -398,16 +441,30 @@ export interface PublicProfileEntity {
   slug: string;
   isPublished: boolean;
   allowIndexing: boolean;
+  templateId?: PortfolioTemplateId | string;
+  theme?: PortfolioTheme | string;
+  accentColor?: PortfolioAccentColor | string;
+  fontFamily?: PortfolioFontFamily | string;
+  displayName?: string | null;
   headline: string | null;
   about: string | null;
+  locationOverride?: string | null;
+  availabilityOverride?: string | null;
   profileImage: string | null;
   contactEmail: string | null;
   showContactEmail: boolean;
+  publicPhone?: string | null;
+  showPhone?: boolean;
   showAvailability: boolean;
   visibleSections: unknown;
   featuredProjectIds: string[];
   hiddenProjectIds: string[];
   visibleLinkIds: string[];
+  certifications?: unknown;
+  achievements?: unknown;
+  careerSnapshot?: unknown;
+  overriddenFields?: string[];
+  lastSyncedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -422,16 +479,30 @@ export interface PublicProfileSlugRedirectEntity {
 export interface UpsertPublicProfileData {
   slug: string;
   allowIndexing: boolean;
+  templateId: PortfolioTemplateId;
+  theme: PortfolioTheme;
+  accentColor: PortfolioAccentColor;
+  fontFamily: PortfolioFontFamily;
+  displayName: string | null;
   headline: string | null;
   about: string | null;
+  locationOverride: string | null;
+  availabilityOverride: string | null;
   profileImage: string | null;
   contactEmail: string | null;
   showContactEmail: boolean;
+  publicPhone: string | null;
+  showPhone: boolean;
   showAvailability: boolean;
   visibleSections: Record<string, boolean>;
   featuredProjectIds: string[];
   hiddenProjectIds: string[];
   visibleLinkIds: string[];
+  certifications: unknown;
+  achievements: unknown;
+  careerSnapshot: unknown;
+  overriddenFields: PortfolioOverridableField[];
+  lastSyncedAt: Date | null;
 }
 
 export interface PublicProfileRepository {

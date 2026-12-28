@@ -1,6 +1,10 @@
 import { Router, type RequestHandler } from "express";
 import { createAuthRouter } from "../modules/auth/auth.routes.js";
 import type { AuthService } from "../modules/auth/auth.service.js";
+import { createContactsRouter } from "../modules/contacts/contacts.routes.js";
+import type { ContactsService } from "../modules/contacts/contacts.service.js";
+import { createDemoRouter } from "../modules/demo/demo.routes.js";
+import type { DemoService } from "../modules/demo/demo.service.js";
 import { createGmailRouter } from "../modules/gmail/gmail.routes.js";
 import type { GmailService } from "../modules/gmail/gmail.service.js";
 import { healthRouter } from "../modules/health/health.routes.js";
@@ -22,6 +26,8 @@ export interface ApiRouterDeps {
   publicProfileService: PublicProfileService;
   jobsService: JobsService;
   referralsService: ReferralsService;
+  contactsService: ContactsService;
+  demoService: DemoService;
   gmailService: GmailService;
   outreachService: OutreachService;
   requireAuth: RequestHandler;
@@ -40,6 +46,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   );
   router.use("/jobs", createJobsRouter(deps.jobsService, deps.requireAuth));
   router.use("/referrals", createReferralsRouter(deps.referralsService, deps.requireAuth));
+  router.use("/contacts", createContactsRouter(deps.contactsService, deps.requireAuth));
+  router.use("/demo", createDemoRouter(deps.demoService, deps.requireAuth));
   router.use("/gmail", createGmailRouter(deps.gmailService, deps.requireAuth));
   router.use("/outreach", createOutreachRouter(deps.outreachService, deps.requireAuth));
 

@@ -1,5 +1,12 @@
-import type { GenerateOutreachRequest, OutreachMode, OutreachPurpose } from "@applyflow/shared";
 import type {
+  GenerateOutreachRequest,
+  OutreachAction,
+  OutreachMode,
+  OutreachPurpose,
+  OutreachTone,
+} from "@applyflow/shared";
+import type {
+  GmailRepository,
   JobEntity,
   JobsRepository,
   ProfileRepository,
@@ -27,6 +34,14 @@ export function resolveMode(input: GenerateOutreachRequest, purpose: OutreachPur
   return "standard";
 }
 
+export function resolveTone(input: GenerateOutreachRequest): OutreachTone {
+  return input.tone ?? "professional_direct";
+}
+
+export function resolveAction(input: GenerateOutreachRequest): OutreachAction {
+  return input.action ?? "generate";
+}
+
 export function isSafeHttpUrl(url: string | null | undefined): url is string {
   if (!url?.trim()) return false;
   try {
@@ -43,12 +58,14 @@ export async function retrieveUserOutreachEntities(
   profileRepo: ProfileRepository,
   referralsRepo: ReferralsRepository,
   jobsRepo: JobsRepository,
+  gmailRepo?: GmailRepository,
 ): Promise<{
   career: CareerContext;
   contact: ReferralContactEntity | null;
   job: JobEntity | null;
   companyName: string;
   roleTitle: string | null;
+  previousContactDate?: string;
   missingProfileHints: string[];
 }> {
   const fullProfile = await profileRepo.getFullProfile(userId);
@@ -79,6 +96,26 @@ export async function retrieveUserOutreachEntities(
     });
     job =
       matched.jobs.find((j) => j.company.toLowerCase() === contact!.company.toLowerCase()) ?? null;
+  }
+
+  let previousContactDate: string | undefined = input.previousContactDate?.trim() || undefined;
+  if (
+    !previousContactDate &&
+    gmailRepo?.listLogs &&
+    (input.purpose === "follow_up_application" || input.purpose === "follow_up_assessment")
+  ) {
+    const logs = await gmailRepo.listLogs(userId, 20, job?.id);
+    const sentMatch = logs.find((l) => {
+      if (l.action !== "SENT") return false;
+      if (job?.id && l.jobId === job.id) return true;
+      if (contact?.email && l.recipientEmail.toLowerCase() === contact.email.toLowerCase()) {
+        return true;
+      }
+      return false;
+    });
+    if (sentMatch) {
+      previousContactDate = sentMatch.createdAt.toISOString().slice(0, 10);
+    }
   }
 
   const companyName = (input.companyName?.trim() || job?.company || contact?.company || "").trim();
@@ -165,11 +202,13 @@ export async function retrieveUserOutreachEntities(
   }
   if (isSafeHttpUrl(job?.jobUrl)) allowedUrlSet.add(job!.jobUrl!);
 
-  // Verified evidence corpus (used ONLY locally for unsupported-claim checking, NEVER sent raw to Gemini)
+  // Verified evidence corpus (used ONLY locally for unsupported-claim checking, NEVER sent raw to models)
   const verifiedCorpusText = [
     fullProfile.profile?.summary ?? "",
     skills.map((s) => s.name).join(" "),
-    education.map((e) => `${e.institution} ${e.degree} ${e.fieldOfStudy} ${e.description ?? ""}`).join(" "),
+    education
+      .map((e) => `${e.institution} ${e.degree} ${e.fieldOfStudy} ${e.description ?? ""}`)
+      .join(" "),
     experience.map((e) => `${e.company} ${e.designation} ${e.description}`).join(" "),
     projects.map((p) => `${p.name} ${p.description} ${p.technologies.join(" ")}`).join(" "),
     fullProfile.resume?.extractedText ?? "",
@@ -179,19 +218,29 @@ export async function retrieveUserOutreachEntities(
 
   const missingProfileHints: string[] = [];
   if (!fullProfile.profile?.summary?.trim()) {
-    missingProfileHints.push("Add a short professional summary in Career Profile for stronger personalization.");
+    missingProfileHints.push(
+      "Add a short professional summary in Career Profile for stronger personalization.",
+    );
   }
   if (projects.length === 0 && experience.length === 0) {
-    missingProfileHints.push("Add projects or work experience so emails can highlight concrete engineering work.");
+    missingProfileHints.push(
+      "Add projects or work experience so emails can highlight concrete engineering work.",
+    );
   }
   if (!links.resume && !links.portfolio && !links.github) {
-    missingProfileHints.push("Add a Resume, Portfolio, or GitHub link in Career Profile → Professional Links.");
+    missingProfileHints.push(
+      "Add a Resume, Portfolio, or GitHub link in Career Profile → Professional Links.",
+    );
   }
-  if (!job?.description?.trim()) {
-    missingProfileHints.push("Add or select a job description to improve project and skill matching.");
+  if (!job?.description?.trim() && input.purpose !== "general") {
+    missingProfileHints.push(
+      "Add or select a job description to improve project and skill matching.",
+    );
   }
   if (!fullProfile.resume) {
-    missingProfileHints.push("Upload your PDF resume in Career Profile to enrich verified profile context.");
+    missingProfileHints.push(
+      "Upload your PDF resume in Career Profile to enrich verified profile context.",
+    );
   }
 
   return {
@@ -215,6 +264,7 @@ export async function retrieveUserOutreachEntities(
     job,
     companyName,
     roleTitle,
+    previousContactDate,
     missingProfileHints,
   };
 }

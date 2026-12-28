@@ -16,7 +16,7 @@ export default function PublicPortfolioNotFound() {
         <Button asChild variant="outline" className="border-white/15 bg-white/[0.03] text-zinc-100 hover:bg-white/[0.08]">
           <Link href="/">
             <ArrowLeft className="h-4 w-4" />
-            Go to Mitra
+            Go to Mitraa
           </Link>
         </Button>
       </div>

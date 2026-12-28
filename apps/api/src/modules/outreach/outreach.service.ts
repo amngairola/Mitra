@@ -1,17 +1,22 @@
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
-import { HumanMessage, SystemMessage } from "@langchain/core/messages";
+import crypto from "node:crypto";
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import type {
+  EmailFallbackReason,
+  EmailProvider,
   GenerateOutreachRequest,
   GenerateOutreachResponse,
+  OutreachAction,
   OutreachAlternativeDTO,
+  OutreachAnalysisDTO,
   OutreachMode,
   OutreachPurpose,
   OutreachRelevanceItemDTO,
   OutreachSelectedLinkDTO,
+  OutreachTone,
 } from "@applyflow/shared";
 import { env } from "../../config/env.js";
 import type {
+  GmailRepository,
   JobEntity,
   JobsRepository,
   ProfileRepository,
@@ -19,16 +24,30 @@ import type {
   ReferralsRepository,
 } from "../../repositories/contracts.js";
 import { AppError } from "../../utils/appError.js";
+import { EmailGenerationService } from "../ai/emailGenerationService.js";
+import { GeminiEmailFallback } from "../ai/geminiEmailFallback.js";
+import { HuggingFaceEmailModel } from "../ai/huggingFaceEmailModel.js";
 import {
+  analyzeJobToProfileMatch,
   buildRelevanceMap,
   extractJobRequirements,
   rankProjectsForRole,
   selectRelevantLinks,
 } from "./outreach.analyzer.js";
-import { resolveMode, resolvePurpose, retrieveUserOutreachEntities } from "./outreach.context.js";
+import {
+  resolveAction,
+  resolveMode,
+  resolvePurpose,
+  resolveTone,
+  retrieveUserOutreachEntities,
+} from "./outreach.context.js";
 import { selectAndBuildPrompt } from "./outreach.prompts.js";
 import type { CareerContext, OutreachContext } from "./outreach.types.js";
-import { parseRawOutreachJson, validateOutreachAlternatives } from "./outreach.validator.js";
+import {
+  collectFactualityWarnings,
+  parseRawOutreachPayload,
+  validateOutreachAlternatives,
+} from "./outreach.validator.js";
 
 export type OutreachLlmRunner = (input: {
   systemPrompt: string;
@@ -39,39 +58,18 @@ export function createDefaultGeminiOutreachRunner(
   apiKey: string = env.GEMINI_API_KEY,
   modelName: string = env.GEMINI_MODEL,
 ): OutreachLlmRunner {
+  const fallback = new GeminiEmailFallback({ apiKey, model: modelName });
   return async ({ systemPrompt, userPrompt }) => {
-    const trimmedKey = apiKey.trim();
-    if (!trimmedKey) {
+    if (!fallback.isConfigured) {
       throw new AppError(
         503,
         "AI_NOT_CONFIGURED",
         "AI outreach generation is currently unavailable. You can still edit and use starter templates.",
       );
     }
-
-    const model = new ChatGoogleGenerativeAI({
-      apiKey: trimmedKey,
-      model: modelName,
-      temperature: 0.65,
-    });
-
     try {
-      const response = await model.invoke([
-        new SystemMessage(systemPrompt),
-        new HumanMessage(userPrompt),
-      ]);
-      const content = response.content;
-      if (typeof content === "string") return content;
-      if (Array.isArray(content)) {
-        return content
-          .map((part) => (typeof part === "string" ? part : "text" in part ? String(part.text) : ""))
-          .join("");
-      }
-      return "";
-    } catch (error) {
-      console.error(
-        `[outreach.ai] generation_failed reason=${error instanceof Error ? error.name : "UnknownError"}`,
-      );
+      return await fallback.generate({ systemPrompt, userPrompt });
+    } catch {
       throw new AppError(
         502,
         "AI_GENERATION_FAILED",
@@ -82,6 +80,7 @@ export function createDefaultGeminiOutreachRunner(
 }
 
 const OutreachState = Annotation.Root({
+  requestId: Annotation<string>(),
   userId: Annotation<string>(),
   request: Annotation<GenerateOutreachRequest>(),
   purpose: Annotation<OutreachPurpose>({
@@ -91,6 +90,14 @@ const OutreachState = Annotation.Root({
   mode: Annotation<OutreachMode>({
     reducer: (_prev, next) => next,
     default: () => "project_focused",
+  }),
+  tone: Annotation<OutreachTone>({
+    reducer: (_prev, next) => next,
+    default: () => "professional_direct",
+  }),
+  action: Annotation<OutreachAction>({
+    reducer: (_prev, next) => next,
+    default: () => "generate",
   }),
   career: Annotation<CareerContext | null>({
     reducer: (_prev, next) => next,
@@ -112,6 +119,10 @@ const OutreachState = Annotation.Root({
     reducer: (_prev, next) => next,
     default: () => null,
   }),
+  previousContactDate: Annotation<string | undefined>({
+    reducer: (_prev, next) => next,
+    default: () => undefined,
+  }),
   requirements: Annotation<string[]>({
     reducer: (_prev, next) => next,
     default: () => [],
@@ -132,6 +143,17 @@ const OutreachState = Annotation.Root({
     reducer: (_prev, next) => next,
     default: () => [],
   }),
+  analysis: Annotation<OutreachAnalysisDTO>({
+    reducer: (_prev, next) => next,
+    default: () => ({
+      role: null,
+      requiredSkills: [],
+      matchedSkills: [],
+      relevantProjects: [],
+      relevantAchievements: [],
+      gaps: [],
+    }),
+  }),
   selectedLinks: Annotation<OutreachSelectedLinkDTO[]>({
     reducer: (_prev, next) => next,
     default: () => [],
@@ -148,13 +170,33 @@ const OutreachState = Annotation.Root({
     reducer: (_prev, next) => next,
     default: () => "",
   }),
-  rawOutput: Annotation<string>({
-    reducer: (_prev, next) => next,
-    default: () => "",
-  }),
   alternatives: Annotation<OutreachAlternativeDTO[]>({
     reducer: (_prev, next) => next,
     default: () => [],
+  }),
+  includedFacts: Annotation<string[]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  omittedFacts: Annotation<string[]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  warnings: Annotation<string[]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  provider: Annotation<EmailProvider>({
+    reducer: (_prev, next) => next,
+    default: () => "qwen",
+  }),
+  fallbackUsed: Annotation<boolean>({
+    reducer: (_prev, next) => next,
+    default: () => false,
+  }),
+  fallbackReason: Annotation<EmailFallbackReason | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
   }),
 });
 
@@ -176,15 +218,46 @@ function skillMatchesRequirements(skillName: string, reqLower: string[]): boolea
   });
 }
 
+function mergeUnique(base: string[], extra: string[], max = 8): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of [...base, ...extra]) {
+    const clean = item.trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 export class OutreachService {
   private readonly compiledGraph;
+  private readonly emailGenerationService: EmailGenerationService | null;
+  private readonly legacyLlmRunner: OutreachLlmRunner | null;
 
   constructor(
     private readonly profileRepo: ProfileRepository,
     private readonly referralsRepo: ReferralsRepository,
     private readonly jobsRepo: JobsRepository,
-    private readonly llmRunner: OutreachLlmRunner = createDefaultGeminiOutreachRunner(),
+    emailServiceOrRunner?: EmailGenerationService | OutreachLlmRunner,
+    private readonly gmailRepo?: GmailRepository,
   ) {
+    if (typeof emailServiceOrRunner === "function") {
+      this.emailGenerationService = null;
+      this.legacyLlmRunner = emailServiceOrRunner;
+    } else if (emailServiceOrRunner instanceof EmailGenerationService) {
+      this.emailGenerationService = emailServiceOrRunner;
+      this.legacyLlmRunner = null;
+    } else {
+      this.emailGenerationService = new EmailGenerationService({
+        primaryModel: new HuggingFaceEmailModel(),
+        fallbackModel: new GeminiEmailFallback(),
+      });
+      this.legacyLlmRunner = null;
+    }
+
     this.compiledGraph = new StateGraph(OutreachState)
       .addNode("retrieveCareer", async (state) => {
         const loaded = await retrieveUserOutreachEntities(
@@ -193,6 +266,7 @@ export class OutreachService {
           this.profileRepo,
           this.referralsRepo,
           this.jobsRepo,
+          this.gmailRepo,
         );
         return {
           career: loaded.career,
@@ -200,6 +274,7 @@ export class OutreachService {
           job: loaded.job,
           companyName: loaded.companyName || "your team",
           roleTitle: loaded.roleTitle,
+          previousContactDate: loaded.previousContactDate,
           missingProfileHints: loaded.missingProfileHints,
         };
       })
@@ -238,6 +313,14 @@ export class OutreachService {
           .slice(0, 10)
           .map((s) => s.name);
 
+        const analysis = analyzeJobToProfileMatch({
+          roleTitle: state.roleTitle,
+          requirements: state.requirements,
+          relevanceMap: state.relevanceMap,
+          rankedProjects,
+          career: state.career,
+        });
+
         const selectedLinks = selectRelevantLinks(
           state.career,
           state.roleTitle,
@@ -246,7 +329,7 @@ export class OutreachService {
           state.purpose,
         );
 
-        return { rankedProjects, rankedExperience, rankedSkills, selectedLinks };
+        return { rankedProjects, rankedExperience, rankedSkills, analysis, selectedLinks };
       })
       .addNode("buildPrompt", async (state) => {
         if (!state.career) {
@@ -256,6 +339,8 @@ export class OutreachService {
           channel: state.request.channel,
           purpose: state.purpose,
           mode: state.mode,
+          tone: state.tone,
+          action: state.action,
           career: state.career,
           company: {
             name: state.companyName,
@@ -281,60 +366,147 @@ export class OutreachService {
           rankedExperience: state.rankedExperience,
           rankedSkills: state.rankedSkills,
           relevanceMap: state.relevanceMap,
+          analysis: state.analysis,
           selectedLinks: state.selectedLinks,
           missingProfileHints: state.missingProfileHints,
+          previousContactDate: state.previousContactDate,
+          existingSubject: state.request.existingSubject?.trim() || undefined,
+          existingBody: state.request.existingBody?.trim() || undefined,
           customInstructions: state.request.customInstruction?.trim() || undefined,
         };
         return selectAndBuildPrompt(ctx);
       })
-      .addNode("generateDrafts", async (state) => {
-        const rawOutput = await this.llmRunner({
+      .addNode("generateAndValidate", async (state) => {
+        const parseAndValidate = (rawOutput: string) => {
+          const payload = parseRawOutreachPayload(rawOutput);
+          const alternatives = validateOutreachAlternatives(
+            payload.alternatives,
+            state.request.channel,
+            {
+              allowedUrls: state.career?.allowedUrls ?? [],
+              verifiedCorpusText: state.career?.verifiedCorpusText ?? "",
+              action: state.action,
+              existingBody: state.request.existingBody,
+              candidateName: state.career?.candidate.name,
+              companyName: state.companyName,
+            },
+          );
+          const factualityWarnings = collectFactualityWarnings({
+            alternatives,
+            verifiedCorpusText: state.career?.verifiedCorpusText ?? "",
+            candidateName: state.career?.candidate.name,
+            companyName: state.companyName,
+          });
+          const groundedFacts = [
+            ...state.rankedProjects.map((p) => `Project: ${p.name}`),
+            ...state.rankedExperience.map((e) => `${e.designation} at ${e.company}`),
+            ...state.analysis.matchedSkills.slice(0, 3).map((s) => `Skill: ${s}`),
+          ];
+          const computedOmitted = [
+            ...state.analysis.gaps.map((g) => `Unverified requirement omitted: ${g}`),
+            ...state.missingProfileHints.slice(0, 2),
+          ];
+
+          return {
+            alternatives,
+            includedFacts: mergeUnique(groundedFacts, payload.includedFacts, 8),
+            omittedFacts: mergeUnique(computedOmitted, payload.omittedFacts, 8),
+            warnings: mergeUnique(factualityWarnings, payload.warnings, 6),
+          };
+        };
+
+        if (this.emailGenerationService) {
+          const result = await this.emailGenerationService.generate({
+            requestId: state.requestId,
+            taskType: `${state.request.channel}:${state.purpose}`,
+            action: state.action,
+            systemPrompt: state.systemPrompt,
+            userPrompt: state.userPrompt,
+            parseAndValidate,
+          });
+          return {
+            ...result.value,
+            provider: result.provider,
+            fallbackUsed: result.fallbackUsed,
+            fallbackReason: result.fallbackReason,
+          };
+        }
+
+        const raw = await this.legacyLlmRunner!({
           systemPrompt: state.systemPrompt,
           userPrompt: state.userPrompt,
         });
-        return { rawOutput };
-      })
-      .addNode("validateDrafts", async (state) => {
-        const parsed = parseRawOutreachJson(state.rawOutput);
-        const alternatives = validateOutreachAlternatives(parsed, state.request.channel, {
-          allowedUrls: state.career?.allowedUrls ?? [],
-          verifiedCorpusText: state.career?.verifiedCorpusText ?? "",
-        });
-        return { alternatives };
+        const validated = parseAndValidate(raw);
+        return {
+          ...validated,
+          provider: "qwen" as EmailProvider,
+          fallbackUsed: false,
+          fallbackReason: null,
+        };
       })
       .addEdge(START, "retrieveCareer")
       .addEdge("retrieveCareer", "analyzeJob")
       .addEdge("analyzeJob", "rankEvidenceAndLinks")
       .addEdge("rankEvidenceAndLinks", "buildPrompt")
-      .addEdge("buildPrompt", "generateDrafts")
-      .addEdge("generateDrafts", "validateDrafts")
-      .addEdge("validateDrafts", END)
+      .addEdge("buildPrompt", "generateAndValidate")
+      .addEdge("generateAndValidate", END)
       .compile();
+  }
+
+  getProviderHealth() {
+    if (this.emailGenerationService) {
+      return this.emailGenerationService.getHealthSummary();
+    }
+    return {
+      primaryProvider: "qwen" as const,
+      qwenConfigured: true,
+      qwenModel: env.HF_MODEL,
+      fallbackProvider: "gemini" as const,
+      fallbackConfigured: Boolean(env.GEMINI_API_KEY.trim()),
+      fallbackModel: env.GEMINI_MODEL,
+    };
   }
 
   async generateOutreach(
     userId: string,
     input: GenerateOutreachRequest,
   ): Promise<GenerateOutreachResponse> {
+    const requestId = crypto.randomUUID().slice(0, 12);
     const purpose = resolvePurpose(input);
     const mode = resolveMode(input, purpose);
+    const tone = resolveTone(input);
+    const action = resolveAction(input);
 
     const finalState = await this.compiledGraph.invoke({
+      requestId,
       userId,
       request: input,
       purpose,
       mode,
+      tone,
+      action,
     });
 
-    console.info(
-      `[outreach.ai] generated channel=${input.channel} purpose=${purpose} alternatives=${finalState.alternatives.length}`,
-    );
+    const primary = finalState.alternatives[0];
 
     return {
       channel: input.channel,
       purpose,
+      type: purpose,
       mode,
+      tone,
+      action,
+      provider: finalState.provider,
+      fallbackUsed: finalState.fallbackUsed,
+      fallbackReason: finalState.fallbackReason,
+      requestId,
+      subject: primary?.subject ?? null,
+      body: primary?.body ?? "",
       alternatives: finalState.alternatives,
+      includedFacts: finalState.includedFacts,
+      omittedFacts: finalState.omittedFacts,
+      warnings: finalState.warnings,
+      analysis: finalState.analysis,
       contextSummary: {
         company: finalState.companyName,
         role: finalState.roleTitle,

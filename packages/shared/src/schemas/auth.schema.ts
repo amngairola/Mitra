@@ -34,12 +34,17 @@ export const refreshTokenRequestSchema = z
   .optional();
 export type RefreshTokenRequest = z.infer<typeof refreshTokenRequestSchema>;
 
+export const planTierSchema = z.enum(["FREE", "PRO", "BUSINESS"]);
+export type PlanTier = z.infer<typeof planTierSchema>;
+
 export interface PublicUser {
   id: string;
   name: string;
   email: string;
   authProvider: AuthProvider;
   avatarUrl?: string | null;
+  isDemo?: boolean;
+  planTier?: PlanTier;
   createdAt: string;
   updatedAt: string;
 }

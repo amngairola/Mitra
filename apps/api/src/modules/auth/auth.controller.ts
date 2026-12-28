@@ -16,7 +16,7 @@ function getRefreshCookieOptions(expiresAt?: Date): CookieOptions {
   };
 }
 
-function setRefreshCookie(res: Response, token: string, expiresAt: Date): void {
+export function setRefreshCookie(res: Response, token: string, expiresAt: Date): void {
   res.cookie(env.REFRESH_COOKIE_NAME, token, getRefreshCookieOptions(expiresAt));
 }
 

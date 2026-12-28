@@ -92,7 +92,7 @@ export function SettingsView() {
   }
 
   const gmail = gmailStatusQuery.data;
-  const accountName = user?.name ?? "ApplyFlow User";
+  const accountName = user?.name ?? "Mitraa User";
   const accountEmail = user?.email ?? "";
   const isGoogleUser = user?.authProvider === "GOOGLE";
   const returnTo = searchParams.get("returnTo");
@@ -192,7 +192,7 @@ export function SettingsView() {
       <Card>
         <CardHeader>
           <CardTitle>Account Information</CardTitle>
-          <CardDescription>Your ApplyFlow account details.</CardDescription>
+          <CardDescription>Your Mitraa account details.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-4">
@@ -344,7 +344,7 @@ export function SettingsView() {
               Privacy &amp; Security
             </CardTitle>
             <CardDescription>
-              Review what data Mitra stores, how AI drafting uses your profile, and how optional
+              Review what data Mitraa stores, how AI drafting uses your profile, and how optional
               Gmail permissions work.
             </CardDescription>
           </div>

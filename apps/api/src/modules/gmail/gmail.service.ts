@@ -10,7 +10,12 @@ import type {
 import { OAuth2Client } from "google-auth-library";
 import jwt from "jsonwebtoken";
 import { env, validateOAuthEnv } from "../../config/env.js";
-import type { GmailConnectionEntity, GmailRepository } from "../../repositories/contracts.js";
+import type {
+  AuthRepository,
+  GmailConnectionEntity,
+  GmailRepository,
+  JobsRepository,
+} from "../../repositories/contracts.js";
 import { AppError } from "../../utils/appError.js";
 import { decryptSecret, encryptSecret } from "../../utils/tokenEncryption.js";
 
@@ -86,20 +91,26 @@ function safeDecryptSecret(ciphertext: string, key: string): string {
 function buildRawMimeMessage(input: {
   from: string;
   to: string;
+  cc?: string[];
+  bcc?: string[];
   subject: string;
   textBody: string;
   htmlBody?: string;
 }): string {
   const from = sanitizeHeader(input.from);
   const to = sanitizeHeader(input.to);
+  const ccHeader = input.cc?.length ? `Cc: ${input.cc.map(sanitizeHeader).join(", ")}` : null;
+  const bccHeader = input.bcc?.length ? `Bcc: ${input.bcc.map(sanitizeHeader).join(", ")}` : null;
   const subject = encodeSubjectHeader(input.subject);
 
   let mime: string;
   if (input.htmlBody && input.htmlBody.trim()) {
-    const boundary = `applyflow_${crypto.randomBytes(12).toString("hex")}`;
+    const boundary = `mitraa_${crypto.randomBytes(12).toString("hex")}`;
     mime = [
       `From: ${from}`,
       `To: ${to}`,
+      ...(ccHeader ? [ccHeader] : []),
+      ...(bccHeader ? [bccHeader] : []),
       `Subject: ${subject}`,
       "MIME-Version: 1.0",
       `Content-Type: multipart/alternative; boundary="${boundary}"`,
@@ -122,6 +133,8 @@ function buildRawMimeMessage(input: {
     mime = [
       `From: ${from}`,
       `To: ${to}`,
+      ...(ccHeader ? [ccHeader] : []),
+      ...(bccHeader ? [bccHeader] : []),
       `Subject: ${subject}`,
       "MIME-Version: 1.0",
       'Content-Type: text/plain; charset="UTF-8"',
@@ -351,7 +364,31 @@ export class GmailService {
     private readonly repo: GmailRepository,
     private readonly config: GmailOAuthConfig,
     private readonly oauthAdapter: GmailOAuthAdapter,
+    private readonly authRepo?: AuthRepository,
+    private readonly jobsRepo?: JobsRepository,
   ) {}
+
+  private async assertNotDemoUser(userId: string): Promise<void> {
+    if (!this.authRepo) return;
+    const user = await this.authRepo.findUserById(userId);
+    if (user?.isDemo) {
+      throw new AppError(
+        403,
+        "DEMO_RESTRICTED",
+        "Gmail connection and real email delivery are disabled in the Demo account.",
+      );
+    }
+  }
+
+  private async verifyOwnedJobId(userId: string, jobId?: string): Promise<string | null> {
+    if (!jobId) return null;
+    if (!this.jobsRepo) return jobId;
+    const job = await this.jobsRepo.findById(userId, jobId);
+    if (!job) {
+      throw new AppError(404, "JOB_NOT_FOUND", "Referenced job was not found");
+    }
+    return job.id;
+  }
 
   get frontendSettingsUrl(): string {
     return `${this.config.frontendUrl.replace(/\/+$/, "")}/settings`;
@@ -463,14 +500,17 @@ export class GmailService {
     };
   }
 
-  async listLogs(userId: string, limit = 50): Promise<GmailMessageLogDTO[]> {
-    const logs = this.repo.listLogs ? await this.repo.listLogs(userId, limit) : [];
+  async listLogs(userId: string, limit = 50, jobId?: string): Promise<GmailMessageLogDTO[]> {
+    const logs = this.repo.listLogs ? await this.repo.listLogs(userId, limit, jobId) : [];
     return logs.map((log) => ({
       id: log.id,
+      jobId: log.jobId ?? null,
       action: log.action,
       gmailDraftId: log.gmailDraftId,
       gmailMessageId: log.gmailMessageId,
       recipientEmail: log.recipientEmail,
+      cc: log.cc ?? [],
+      bcc: log.bcc ?? [],
       subject: log.subject,
       createdAt: log.createdAt.toISOString(),
     }));
@@ -478,7 +518,8 @@ export class GmailService {
 
   private readonly inFlightSends = new Map<string, Promise<GmailSendResponse>>();
 
-  createConnectUrl(userId: string): string {
+  async createConnectUrl(userId: string): Promise<string> {
+    await this.assertNotDemoUser(userId);
     this.assertConfigured();
     const state = jwt.sign(
       { sub: userId, type: "gmail_oauth_state" } satisfies GmailStatePayload,
@@ -523,6 +564,8 @@ export class GmailService {
   }
 
   async createDraft(userId: string, input: CreateGmailDraftRequest): Promise<GmailDraftResponse> {
+    await this.assertNotDemoUser(userId);
+    const verifiedJobId = await this.verifyOwnedJobId(userId, input.jobId);
     const { connection, accessToken } = await this.ensureValidAccessToken(
       userId,
       GMAIL_COMPOSE_SCOPE,
@@ -531,6 +574,8 @@ export class GmailService {
     const rawMime = buildRawMimeMessage({
       from: connection.gmailEmail,
       to: input.to,
+      cc: input.cc,
+      bcc: input.bcc,
       subject: input.subject,
       textBody: input.body,
       htmlBody: input.htmlBody,
@@ -540,9 +585,12 @@ export class GmailService {
 
     const log = await this.repo.createLog({
       userId,
+      jobId: verifiedJobId,
       action: "DRAFT",
       gmailDraftId: draftId,
       recipientEmail: input.to,
+      cc: input.cc ?? [],
+      bcc: input.bcc ?? [],
       subject: input.subject,
     });
 
@@ -554,6 +602,8 @@ export class GmailService {
   }
 
   async sendEmail(userId: string, input: SendGmailEmailRequest): Promise<GmailSendResponse> {
+    await this.assertNotDemoUser(userId);
+    const verifiedJobId = await this.verifyOwnedJobId(userId, input.jobId);
     const flightKey = `${userId}:${input.idempotencyKey}`;
     const inFlight = this.inFlightSends.get(flightKey);
     if (inFlight) {
@@ -582,6 +632,8 @@ export class GmailService {
       const rawMime = buildRawMimeMessage({
         from: connection.gmailEmail,
         to: input.to,
+        cc: input.cc,
+        bcc: input.bcc,
         subject: input.subject,
         textBody: input.body,
         htmlBody: input.htmlBody,
@@ -593,10 +645,13 @@ export class GmailService {
       try {
         const log = await this.repo.createLog({
           userId,
+          jobId: verifiedJobId,
           action: "SENT",
           idempotencyKey: input.idempotencyKey,
           gmailMessageId: messageId,
           recipientEmail: input.to,
+          cc: input.cc ?? [],
+          bcc: input.bcc ?? [],
           subject: input.subject,
         });
 

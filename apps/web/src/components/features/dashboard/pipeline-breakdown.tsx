@@ -12,6 +12,7 @@ const BAR_COLORS: Record<JobStatus, string> = {
   INTERVIEW: "bg-amber-400",
   OFFER: "bg-emerald-500",
   REJECTED: "bg-red-500",
+  WITHDRAWN: "bg-slate-500",
   ARCHIVED: "bg-zinc-700",
 };
 

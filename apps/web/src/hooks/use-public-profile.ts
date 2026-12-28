@@ -52,6 +52,30 @@ export function useSavePublicProfileSettings() {
   });
 }
 
+export function useSyncPublicProfile() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => publicProfileService.sync(),
+    onSuccess: (res) => {
+      queryClient.setQueryData<PublicProfileMeResponse>(queryKeys.publicProfile.me, (prev) =>
+        prev
+          ? {
+              ...prev,
+              settings: res.settings,
+              suggestedSlug: res.settings.slug,
+              completeness: res.completeness,
+            }
+          : {
+              settings: res.settings,
+              suggestedSlug: res.settings.slug,
+              completeness: res.completeness,
+            },
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.publicProfile.preview });
+    },
+  });
+}
+
 export function usePublishPublicProfile() {
   const queryClient = useQueryClient();
   return useMutation({

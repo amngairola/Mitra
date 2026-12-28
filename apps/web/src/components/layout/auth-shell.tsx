@@ -36,8 +36,8 @@ export function AuthShell({ children }: AuthShellProps) {
             Focused job search and referral management, built for clarity.
           </h1>
           <p className="text-sm text-muted-foreground leading-relaxed">
-            ApplyFlow keeps your target roles, career profile, referral contacts, and outreach
-            messages organized inside a single distraction-free dashboard.
+            Mitraa keeps your target roles, career profile, referral contacts, and outreach
+            messages organized inside a single distraction-free workspace.
           </p>
           <ul className="space-y-3 pt-2">
             {HIGHLIGHTS.map((item) => (
@@ -50,7 +50,7 @@ export function AuthShell({ children }: AuthShellProps) {
         </div>
 
         <div className="relative z-10 flex items-center justify-between text-xs text-zinc-500">
-          <span>ApplyFlow</span>
+          <span>Mitraa</span>
           <Link
             href="/dashboard"
             className="inline-flex items-center gap-1.5 text-zinc-300 hover:text-primary transition-colors"

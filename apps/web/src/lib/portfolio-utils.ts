@@ -401,7 +401,7 @@ export function buildPortfolioMetadataModel(
       ? `${portfolio.name ? `${portfolio.name} — ` : ""}${portfolio.headline}`
       : portfolio.skills.length > 0
         ? `Explore projects and skills${portfolio.name ? ` by ${portfolio.name}` : ""}: ${portfolio.skills.slice(0, 6).join(", ")}.`
-        : "Public developer portfolio built with Mitra.");
+        : "Public developer portfolio built with Mitraa.");
 
   const description =
     rawDescription.length > 160 ? `${rawDescription.slice(0, 157).trimEnd()}...` : rawDescription;

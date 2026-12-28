@@ -10,9 +10,13 @@ export const jobStatusSchema = z.enum([
   "INTERVIEW",
   "OFFER",
   "REJECTED",
+  "WITHDRAWN",
   "ARCHIVED",
 ]);
 export type JobStatus = z.infer<typeof jobStatusSchema>;
+
+export const jobEmailStatusSchema = z.enum(["NOT_SENT", "DRAFT", "SENT"]);
+export type JobEmailStatus = z.infer<typeof jobEmailStatusSchema>;
 
 const optionalTrimmedString = (max: number) =>
   z
@@ -108,6 +112,10 @@ export interface JobDTO {
   jobUrl: string | null;
   sourceType: JobSourceType;
   status: JobStatus;
+  emailStatus?: JobEmailStatus;
+  emailDraftCount?: number;
+  emailSentCount?: number;
+  lastEmailAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -143,5 +151,6 @@ export const JOB_STATUS_VALUES: ReadonlyArray<JobStatus> = [
   "INTERVIEW",
   "OFFER",
   "REJECTED",
+  "WITHDRAWN",
   "ARCHIVED",
 ];

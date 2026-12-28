@@ -15,10 +15,10 @@ export function useGmailStatus() {
   });
 }
 
-export function useGmailLogs() {
+export function useGmailLogs(jobId?: string) {
   return useQuery({
-    queryKey: queryKeys.gmail.logs,
-    queryFn: ({ signal }) => gmailService.listLogs(signal),
+    queryKey: jobId ? [...queryKeys.gmail.logs, { jobId }] : queryKeys.gmail.logs,
+    queryFn: ({ signal }) => gmailService.listLogs(jobId, signal),
     staleTime: QUERY_CACHE_POLICY.gmailLogs.staleTime,
     gcTime: QUERY_CACHE_POLICY.gmailLogs.gcTime,
   });
@@ -30,6 +30,7 @@ export function useCreateGmailDraft() {
     mutationFn: (input: CreateGmailDraftRequest) => gmailService.createDraft(input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.gmail.logs });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
       void queryClient.invalidateQueries({ queryKey: queryKeys.activity.all });
     },
   });
@@ -41,6 +42,7 @@ export function useSendGmailEmail() {
     mutationFn: (input: SendGmailEmailRequest) => gmailService.sendEmail(input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.gmail.logs });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
       void queryClient.invalidateQueries({ queryKey: queryKeys.activity.all });
     },
   });

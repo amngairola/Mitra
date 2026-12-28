@@ -48,7 +48,14 @@ enum JobStatus {
   INTERVIEW
   OFFER
   REJECTED
+  WITHDRAWN
   ARCHIVED
+}
+
+enum ContactVerificationStatus {
+  DISCOVERED
+  UNVERIFIED
+  VERIFIED
 }
 
 enum ReferralSourceType {
@@ -64,23 +71,26 @@ model User {
   passwordHash String?
   authProvider AuthProvider @default(EMAIL)
   googleId     String?      @unique
+  isDemo       Boolean      @default(false)
+  planTier     String       @default("FREE")
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
 
-  profile          UserProfile?
-  refreshTokens    RefreshToken[]
-  skills           Skill[]
-  educations       Education[]
-  projects         Project[]
-  experiences      Experience[]
-  resumes          Resume[]
-  profileMedia     ProfileMedia[]
+  profile           UserProfile?
+  refreshTokens     RefreshToken[]
+  skills            Skill[]
+  educations        Education[]
+  projects          Project[]
+  experiences       Experience[]
+  resumes           Resume[]
+  profileMedia      ProfileMedia[]
   professionalLinks ProfessionalLink[]
-  publicProfile    PublicProfile?
-  jobs             Job[]
-  referralContacts ReferralContact[]
-  gmailConnection  GmailConnection?
-  gmailMessageLogs GmailMessageLog[]
+  publicProfile     PublicProfile?
+  jobs              Job[]
+  referralContacts  ReferralContact[]
+  discoveredContacts DiscoveredContact[]
+  gmailConnection   GmailConnection?
+  gmailMessageLogs  GmailMessageLog[]
 
   @@index([email])
 }
@@ -209,23 +219,37 @@ model ProfessionalLink {
 }
 
 model PublicProfile {
-  id                 String   @id @default(cuid())
-  userId             String   @unique
-  slug               String   @unique
-  isPublished        Boolean  @default(false)
-  allowIndexing      Boolean  @default(true)
-  headline           String?
-  about              String?
-  profileImage       String?
-  contactEmail       String?
-  showContactEmail   Boolean  @default(false)
-  showAvailability   Boolean  @default(false)
-  visibleSections    Json
-  featuredProjectIds String[] @default([])
-  hiddenProjectIds   String[] @default([])
-  visibleLinkIds     String[] @default([])
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                   String    @id @default(cuid())
+  userId               String    @unique
+  slug                 String    @unique
+  isPublished          Boolean   @default(false)
+  allowIndexing        Boolean   @default(true)
+  templateId           String    @default("basic")
+  theme                String    @default("navy")
+  accentColor          String    @default("orange")
+  fontFamily           String    @default("sans")
+  displayName          String?
+  headline             String?
+  about                String?
+  locationOverride     String?
+  availabilityOverride String?
+  profileImage         String?
+  contactEmail         String?
+  showContactEmail     Boolean   @default(false)
+  publicPhone          String?
+  showPhone            Boolean   @default(false)
+  showAvailability     Boolean   @default(false)
+  visibleSections      Json
+  featuredProjectIds   String[]  @default([])
+  hiddenProjectIds     String[]  @default([])
+  visibleLinkIds       String[]  @default([])
+  certifications       Json?
+  achievements         Json?
+  careerSnapshot       Json?
+  overriddenFields     String[]  @default([])
+  lastSyncedAt         DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   user          User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
   slugRedirects PublicProfileSlugRedirect[]
@@ -260,11 +284,35 @@ model Job {
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  gmailMessageLogs GmailMessageLog[]
+  discoveredContacts DiscoveredContact[]
 
   @@index([userId])
   @@index([userId, status])
   @@index([userId, createdAt])
+}
+
+model DiscoveredContact {
+  id                 String                    @id @default(cuid())
+  userId             String
+  jobId              String?
+  company            String
+  domain             String
+  name               String?
+  designation        String
+  email              String
+  sourceUrl          String
+  verificationStatus ContactVerificationStatus @default(UNVERIFIED)
+  confidenceScore    Int                       @default(50)
+  discoveredAt       DateTime                  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  Job? @relation(fields: [jobId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, domain, email])
+  @@index([userId, company])
+  @@index([userId, jobId])
 }
 
 model ReferralContact {
@@ -313,16 +361,21 @@ enum GmailMessageAction {
 model GmailMessageLog {
   id             String             @id @default(cuid())
   userId         String
+  jobId          String?
   action         GmailMessageAction
   idempotencyKey String?
   gmailDraftId   String?
   gmailMessageId String?
   recipientEmail String
+  cc             String[]           @default([])
+  bcc            String[]           @default([])
   subject        String
   createdAt      DateTime           @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  Job? @relation(fields: [jobId], references: [id], onDelete: SetNull)
 
   @@unique([userId, idempotencyKey])
   @@index([userId, createdAt])
+  @@index([userId, jobId])
 }

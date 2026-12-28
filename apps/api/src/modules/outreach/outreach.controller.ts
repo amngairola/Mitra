@@ -8,5 +8,9 @@ export function createOutreachController(outreachService: OutreachService) {
     res.status(200).json(result);
   };
 
-  return { generate };
+  const providers: RequestHandler = (_req, res) => {
+    res.status(200).json(outreachService.getProviderHealth());
+  };
+
+  return { generate, providers };
 }

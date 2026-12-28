@@ -45,7 +45,7 @@ export function EmailApprovalDialog({
           </div>
           <DialogTitle>Confirm Sending Email via Gmail</DialogTitle>
           <DialogDescription>
-            Review the sender, recipient, subject, and message body carefully. ApplyFlow never sends
+            Review the sender, recipient, subject, and message body carefully. Mitraa never sends
             emails without your explicit approval.
           </DialogDescription>
         </DialogHeader>

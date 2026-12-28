@@ -3,6 +3,7 @@
 import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
+import { MitraaIcon } from "@/components/layout/mitraa-icon";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/providers/auth-provider";
 
@@ -29,8 +30,14 @@ export function AuthGuard({ children }: { children: ReactNode }) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background text-foreground">
         <div className="flex flex-col items-center gap-3 text-sm text-muted-foreground">
-          <Loader2 className="h-6 w-6 animate-spin text-primary" />
-          <span>Verifying your session…</span>
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-orange-400 to-orange-600 text-[#0b132b] shadow-lg shadow-orange-500/20 animate-pulse">
+            <MitraaIcon className="h-6 w-6" />
+          </div>
+          <span className="font-medium text-zinc-300">Mitraa</span>
+          <span className="text-xs text-muted-foreground inline-flex items-center gap-1.5">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+            Verifying your session…
+          </span>
         </div>
       </div>
     );

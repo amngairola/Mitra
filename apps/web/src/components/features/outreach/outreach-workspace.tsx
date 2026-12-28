@@ -2,8 +2,11 @@
 
 import type {
   EmailOutreachMode,
+  EmailProvider,
   LinkedInOutreachMode,
+  OutreachAction,
   OutreachAlternativeDTO,
+  OutreachTone,
 } from "@applyflow/shared";
 import {
   AlertCircle,
@@ -25,7 +28,12 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { EmailApprovalDialog } from "@/components/features/emails/email-approval-dialog";
-import { ToneSelector } from "@/components/features/emails/tone-selector";
+import {
+  EmailProviderBadge,
+  mapOutreachToneToTemplateTone,
+  OutreachToneSelector,
+  RefinementActionBar,
+} from "@/components/features/emails/outreach-controls";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
 import { ListSkeleton } from "@/components/shared/loading-state";
@@ -103,12 +111,21 @@ export function OutreachWorkspace() {
   );
   const [selectedJobId, setSelectedJobId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"linkedin" | "email">("linkedin");
+  const [outreachTone, setOutreachTone] = useState<OutreachTone>("friendly_conversational");
   const [tone, setTone] = useState<EmailTone>("friendly");
   const [emailMode, setEmailMode] = useState<EmailOutreachMode>("standard");
   const [linkedinMode, setLinkedinMode] = useState<LinkedInOutreachMode>("direct_referral");
   const [customInstruction, setCustomInstruction] = useState("");
   const [linkedinAlternatives, setLinkedinAlternatives] = useState<OutreachAlternativeDTO[]>([]);
   const [emailAlternatives, setEmailAlternatives] = useState<OutreachAlternativeDTO[]>([]);
+  const [linkedinProvider, setLinkedinProvider] = useState<EmailProvider | null>(null);
+  const [emailProvider, setEmailProvider] = useState<EmailProvider | null>(null);
+  const [activeAction, setActiveAction] = useState<OutreachAction | null>(null);
+  const [hasManualEdits, setHasManualEdits] = useState(false);
+  const [pendingOverwrite, setPendingOverwrite] = useState<{
+    label: string;
+    run: () => void;
+  } | null>(null);
   const [selectedAltId, setSelectedAltId] = useState<string | null>(null);
   const [linkedinText, setLinkedinText] = useState("");
   const [emailSubject, setEmailSubject] = useState("");
@@ -193,35 +210,66 @@ export function OutreachWorkspace() {
     toast.info(`Loaded ${tone} referral email starter template.`);
   };
 
-  const handleGenerateAlternatives = async (channel: "email" | "linkedin") => {
+  const handleToneChange = (nextTone: OutreachTone) => {
+    setOutreachTone(nextTone);
+    setTone(mapOutreachToneToTemplateTone(nextTone));
+  };
+
+  const runOutreachAction = async (
+    channel: "email" | "linkedin",
+    action: OutreachAction,
+  ) => {
     if (!selectedContact) return;
+    const isRefinement = action !== "generate";
     setAiFeedback(null);
+    setPendingOverwrite(null);
+    setActiveAction(action);
     try {
       const result = await generateOutreach.mutateAsync({
         channel,
         purpose: "referral",
         mode: channel === "email" ? emailMode : linkedinMode,
+        tone: outreachTone,
+        action,
         contactId: selectedContact.id,
         jobId: relatedJob?.id ?? null,
         customInstruction: customInstruction.trim() || undefined,
+        ...(isRefinement
+          ? channel === "email"
+            ? {
+                existingSubject: emailSubject.trim() || undefined,
+                existingBody: emailBody.trim() || undefined,
+              }
+            : { existingBody: linkedinText.trim() || undefined }
+          : {}),
       });
 
       const first = result.alternatives[0];
       if (channel === "email") {
         setEmailAlternatives(result.alternatives);
+        setEmailProvider(result.provider);
         if (first) {
           setSelectedAltId(first.id);
           setEmailSubject(first.subject ?? "");
-          setEmailBody(first.body);
+          if (action !== "improve_subject") {
+            setEmailBody(first.body);
+          }
+          setHasManualEdits(false);
         }
       } else {
         setLinkedinAlternatives(result.alternatives);
+        setLinkedinProvider(result.provider);
         if (first) {
           setSelectedAltId(first.id);
           setLinkedinText(first.body);
+          setHasManualEdits(false);
         }
       }
-      toast.success(`Generated ${result.alternatives.length} personalized suggestions.`);
+      toast.success(
+        action === "generate"
+          ? `Generated ${result.alternatives.length} personalized suggestions.`
+          : `Updated draft (${action.replace(/_/g, " ")}).`,
+      );
     } catch (error) {
       const message =
         error instanceof ApiClientError
@@ -229,17 +277,43 @@ export function OutreachWorkspace() {
           : "Unable to generate suggestions right now. You can edit the starter template below.";
       setAiFeedback(message);
       toast.error(message);
+    } finally {
+      setActiveAction(null);
     }
   };
 
-  const selectAlternative = (channel: "email" | "linkedin", alt: OutreachAlternativeDTO) => {
-    setSelectedAltId(alt.id);
-    if (channel === "email") {
-      setEmailSubject(alt.subject ?? "");
-      setEmailBody(alt.body);
-    } else {
-      setLinkedinText(alt.body);
+  const handleGenerateAlternatives = async (channel: "email" | "linkedin") => {
+    const existingList = channel === "email" ? emailAlternatives : linkedinAlternatives;
+    if (hasManualEdits && existingList.length > 0) {
+      setPendingOverwrite({
+        label: "Regenerating will replace your current edits.",
+        run: () => void runOutreachAction(channel, "generate"),
+      });
+      return;
     }
+    await runOutreachAction(channel, "generate");
+  };
+
+  const selectAlternative = (channel: "email" | "linkedin", alt: OutreachAlternativeDTO) => {
+    if (alt.id === selectedAltId) return;
+    const apply = () => {
+      setSelectedAltId(alt.id);
+      if (channel === "email") {
+        setEmailSubject(alt.subject ?? "");
+        setEmailBody(alt.body);
+      } else {
+        setLinkedinText(alt.body);
+      }
+      setHasManualEdits(false);
+    };
+    if (hasManualEdits) {
+      setPendingOverwrite({
+        label: "Switching alternatives will replace your current edits.",
+        run: apply,
+      });
+      return;
+    }
+    apply();
   };
 
   const handleCopyLinkedIn = async () => {
@@ -506,8 +580,8 @@ export function OutreachWorkspace() {
             </div>
 
             <div className="space-y-2 pt-1">
-              <Label>Template tone</Label>
-              <ToneSelector value={tone} onChange={setTone} />
+              <Label>Writing tone</Label>
+              <OutreachToneSelector compact value={outreachTone} onChange={handleToneChange} />
             </div>
           </CardContent>
         </Card>
@@ -525,6 +599,40 @@ export function OutreachWorkspace() {
               <Alert className="mb-4 border-amber-500/35 bg-amber-500/10 text-amber-100">
                 <AlertCircle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
                 <AlertDescription>{aiFeedback}</AlertDescription>
+              </Alert>
+            )}
+
+            {pendingOverwrite && (
+              <Alert className="mb-4 border-amber-500/35 bg-amber-500/10 text-amber-100">
+                <AlertCircle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+                <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
+                  <AlertDescription className="text-amber-100">
+                    {pendingOverwrite.label}
+                  </AlertDescription>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => setPendingOverwrite(null)}
+                    >
+                      Keep editing
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => {
+                        const fn = pendingOverwrite.run;
+                        setPendingOverwrite(null);
+                        fn();
+                      }}
+                    >
+                      Replace edits
+                    </Button>
+                  </div>
+                </div>
               </Alert>
             )}
 
@@ -582,31 +690,45 @@ export function OutreachWorkspace() {
                 </div>
 
                 {linkedinAlternatives.length > 0 && (
-                  <div className="grid gap-3 md:grid-cols-3">
-                    {linkedinAlternatives.map((alt) => (
-                      <button
-                        key={alt.id}
-                        type="button"
-                        onClick={() => selectAlternative("linkedin", alt)}
-                        className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
-                          selectedAltId === alt.id
-                            ? "border-primary bg-primary/10"
-                            : "border-border bg-[#111114] hover:border-zinc-600"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-1.5">
-                          <span className="text-xs font-semibold text-foreground">{alt.label}</span>
-                          <Badge variant="secondary" className="text-[10px] py-0 tabular-nums">
-                            {alt.wordCount}w
-                          </Badge>
-                        </div>
-                        <p className="line-clamp-3 text-[11px] text-muted-foreground leading-relaxed">
-                          {alt.body}
-                        </p>
-                      </button>
-                    ))}
+                  <div className="space-y-2">
+                    <div className="flex justify-end">
+                      <EmailProviderBadge provider={linkedinProvider} />
+                    </div>
+                    <div className="grid gap-3 md:grid-cols-3">
+                      {linkedinAlternatives.map((alt) => (
+                        <button
+                          key={alt.id}
+                          type="button"
+                          onClick={() => selectAlternative("linkedin", alt)}
+                          className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                            selectedAltId === alt.id
+                              ? "border-primary bg-primary/10"
+                              : "border-border bg-[#111114] hover:border-zinc-600"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <span className="text-xs font-semibold text-foreground">{alt.label}</span>
+                            <Badge variant="secondary" className="text-[10px] py-0 tabular-nums">
+                              {alt.wordCount}w
+                            </Badge>
+                          </div>
+                          <p className="line-clamp-3 text-[11px] text-muted-foreground leading-relaxed">
+                            {alt.body}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
+
+                <RefinementActionBar
+                  channel="linkedin"
+                  disabled={isGenerating}
+                  activeAction={activeAction}
+                  hasBody={Boolean(linkedinText.trim())}
+                  hasSubject={false}
+                  onRefine={(action) => void runOutreachAction("linkedin", action)}
+                />
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label htmlFor="linkedin-msg">LinkedIn note / message</Label>
@@ -618,7 +740,10 @@ export function OutreachWorkspace() {
                   id="linkedin-msg"
                   rows={7}
                   value={linkedinText}
-                  onChange={(event) => setLinkedinText(event.target.value)}
+                  onChange={(event) => {
+                    setLinkedinText(event.target.value);
+                    setHasManualEdits(true);
+                  }}
                   className="leading-relaxed"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -673,36 +798,50 @@ export function OutreachWorkspace() {
                 </div>
 
                 {emailAlternatives.length > 0 && (
-                  <div className="grid gap-3 md:grid-cols-3">
-                    {emailAlternatives.map((alt) => (
-                      <button
-                        key={alt.id}
-                        type="button"
-                        onClick={() => selectAlternative("email", alt)}
-                        className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
-                          selectedAltId === alt.id
-                            ? "border-primary bg-primary/10"
-                            : "border-border bg-[#111114] hover:border-zinc-600"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="text-xs font-semibold text-foreground">{alt.label}</span>
-                          <Badge variant="secondary" className="text-[10px] py-0 tabular-nums">
-                            {alt.wordCount}w
-                          </Badge>
-                        </div>
-                        {alt.subject && (
-                          <p className="truncate text-[11px] font-medium text-zinc-300 mb-1">
-                            {alt.subject}
+                  <div className="space-y-2">
+                    <div className="flex justify-end">
+                      <EmailProviderBadge provider={emailProvider} />
+                    </div>
+                    <div className="grid gap-3 md:grid-cols-3">
+                      {emailAlternatives.map((alt) => (
+                        <button
+                          key={alt.id}
+                          type="button"
+                          onClick={() => selectAlternative("email", alt)}
+                          className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                            selectedAltId === alt.id
+                              ? "border-primary bg-primary/10"
+                              : "border-border bg-[#111114] hover:border-zinc-600"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <span className="text-xs font-semibold text-foreground">{alt.label}</span>
+                            <Badge variant="secondary" className="text-[10px] py-0 tabular-nums">
+                              {alt.wordCount}w
+                            </Badge>
+                          </div>
+                          {alt.subject && (
+                            <p className="truncate text-[11px] font-medium text-zinc-300 mb-1">
+                              {alt.subject}
+                            </p>
+                          )}
+                          <p className="line-clamp-3 text-[11px] text-muted-foreground leading-relaxed">
+                            {alt.body}
                           </p>
-                        )}
-                        <p className="line-clamp-3 text-[11px] text-muted-foreground leading-relaxed">
-                          {alt.body}
-                        </p>
-                      </button>
-                    ))}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
+
+                <RefinementActionBar
+                  channel="email"
+                  disabled={isGenerating}
+                  activeAction={activeAction}
+                  hasBody={Boolean(emailBody.trim())}
+                  hasSubject={Boolean(emailSubject.trim())}
+                  onRefine={(action) => void runOutreachAction("email", action)}
+                />
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
@@ -719,7 +858,10 @@ export function OutreachWorkspace() {
                     <Input
                       id="outreach-subject"
                       value={emailSubject}
-                      onChange={(event) => setEmailSubject(event.target.value)}
+                      onChange={(event) => {
+                        setEmailSubject(event.target.value);
+                        setHasManualEdits(true);
+                      }}
                     />
                   </div>
                 </div>
@@ -735,7 +877,10 @@ export function OutreachWorkspace() {
                     id="outreach-body"
                     rows={10}
                     value={emailBody}
-                    onChange={(event) => setEmailBody(event.target.value)}
+                    onChange={(event) => {
+                      setEmailBody(event.target.value);
+                      setHasManualEdits(true);
+                    }}
                     className="font-mono text-[13px] leading-relaxed"
                   />
                 </div>

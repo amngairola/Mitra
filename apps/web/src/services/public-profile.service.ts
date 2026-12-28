@@ -3,6 +3,7 @@ import type {
   PublicProfileMeResponse,
   PublicProfileOwnerPreviewResponse,
   PublicProfileSettingsDTO,
+  PublicProfileSyncResponse,
   UpsertPublicProfileRequest,
 } from "@applyflow/shared";
 import { apiClient } from "@/lib/api-client";
@@ -18,6 +19,10 @@ export const publicProfileService = {
       input,
     );
     return res.settings;
+  },
+
+  sync(): Promise<PublicProfileSyncResponse> {
+    return apiClient.post<PublicProfileSyncResponse>("/api/public-profile/sync");
   },
 
   checkSlug(slug: string, signal?: AbortSignal): Promise<PublicProfileCheckSlugResponse> {

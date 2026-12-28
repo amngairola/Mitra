@@ -2,18 +2,45 @@ import type {
   CreateJobRequest,
   ExtractedJobData,
   JobDTO,
+  JobEmailStatus,
   JobStatus,
   ListJobsQuery,
   PaginatedJobsResponse,
   UpdateJobRequest,
 } from "@applyflow/shared";
-import type { JobEntity, JobsRepository } from "../../repositories/contracts.js";
+import type {
+  GmailMessageLogEntity,
+  GmailRepository,
+  JobEntity,
+  JobsRepository,
+} from "../../repositories/contracts.js";
 import { AppError } from "../../utils/appError.js";
 import { extractJobFromHtml, extractJobFromText } from "../../utils/jobExtractor.js";
 import { extractTextFromScreenshot, type OcrEngine } from "../../utils/ocr.js";
 import type { PublicUrlFetcher } from "../../utils/urlSafety.js";
 
-function toJobDTO(entity: JobEntity): JobDTO {
+function summarizeJobEmails(logs: GmailMessageLogEntity[]) {
+  let draftCount = 0;
+  let sentCount = 0;
+  let lastEmailAt: Date | null = null;
+  for (const log of logs) {
+    if (log.action === "SENT") sentCount += 1;
+    else draftCount += 1;
+    if (!lastEmailAt || log.createdAt > lastEmailAt) {
+      lastEmailAt = log.createdAt;
+    }
+  }
+  const emailStatus: JobEmailStatus = sentCount > 0 ? "SENT" : draftCount > 0 ? "DRAFT" : "NOT_SENT";
+  return {
+    emailStatus,
+    emailDraftCount: draftCount,
+    emailSentCount: sentCount,
+    lastEmailAt: lastEmailAt ? lastEmailAt.toISOString() : null,
+  };
+}
+
+function toJobDTO(entity: JobEntity, logs: GmailMessageLogEntity[] = []): JobDTO {
+  const emailSummary = summarizeJobEmails(logs);
   return {
     id: entity.id,
     userId: entity.userId,
@@ -27,6 +54,7 @@ function toJobDTO(entity: JobEntity): JobDTO {
     jobUrl: entity.jobUrl,
     sourceType: entity.sourceType,
     status: entity.status,
+    ...emailSummary,
     createdAt: entity.createdAt.toISOString(),
     updatedAt: entity.updatedAt.toISOString(),
   };
@@ -37,6 +65,7 @@ export class JobsService {
     private readonly repo: JobsRepository,
     private readonly ocrEngine: OcrEngine,
     private readonly urlFetcher: PublicUrlFetcher,
+    private readonly gmailRepo?: GmailRepository,
   ) {}
 
   async create(userId: string, input: CreateJobRequest): Promise<JobDTO> {
@@ -64,8 +93,17 @@ export class JobsService {
       sort: query.sort,
     });
 
+    const allLogs = this.gmailRepo?.listLogs ? await this.gmailRepo.listLogs(userId, 100) : [];
+    const logsByJobId = new Map<string, GmailMessageLogEntity[]>();
+    for (const log of allLogs) {
+      if (!log.jobId) continue;
+      const list = logsByJobId.get(log.jobId) ?? [];
+      list.push(log);
+      logsByJobId.set(log.jobId, list);
+    }
+
     return {
-      jobs: jobs.map(toJobDTO),
+      jobs: jobs.map((job) => toJobDTO(job, logsByJobId.get(job.id) ?? [])),
       pagination: {
         page: query.page,
         limit: query.limit,
@@ -81,7 +119,8 @@ export class JobsService {
     if (!job) {
       throw new AppError(404, "JOB_NOT_FOUND", "Job not found");
     }
-    return toJobDTO(job);
+    const jobLogs = this.gmailRepo?.listLogs ? await this.gmailRepo.listLogs(userId, 100, id) : [];
+    return toJobDTO(job, jobLogs);
   }
 
   async update(userId: string, id: string, input: UpdateJobRequest): Promise<JobDTO> {

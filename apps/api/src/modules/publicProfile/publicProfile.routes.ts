@@ -35,6 +35,7 @@ export function createPublicProfileRouter(
     controller.updateMe,
   );
   router.get("/preview", requireAuth, controller.getPreview);
+  router.post("/sync", requireAuth, controller.sync);
   router.post("/publish", requireAuth, controller.publish);
   router.post("/unpublish", requireAuth, controller.unpublish);
 

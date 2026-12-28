@@ -2,6 +2,8 @@ import { JOB_STATUS_VALUES, type JobStatus } from "@applyflow/shared";
 import crypto from "node:crypto";
 import type {
   AuthRepository,
+  DiscoveredContactEntity,
+  DiscoveredContactRepository,
   EducationEntity,
   ExperienceEntity,
   GmailConnectionEntity,
@@ -45,6 +47,7 @@ export function createInMemoryStores() {
   const referralContacts: ReferralContactEntity[] = [];
   const gmailConnections: GmailConnectionEntity[] = [];
   const gmailLogs: GmailMessageLogEntity[] = [];
+  const discoveredContacts: DiscoveredContactEntity[] = [];
   const publicProfiles: PublicProfileEntity[] = [];
   const publicProfileRedirects: PublicProfileSlugRedirectEntity[] = [];
 
@@ -74,6 +77,8 @@ export function createInMemoryStores() {
         passwordHash: input.passwordHash,
         authProvider: input.authProvider,
         googleId: input.googleId ?? null,
+        isDemo: input.isDemo ?? false,
+        planTier: input.planTier ?? "FREE",
         createdAt: now,
         updatedAt: now,
       };
@@ -576,9 +581,9 @@ export function createInMemoryStores() {
         gmailLogs.find((l) => l.userId === userId && l.idempotencyKey === idempotencyKey) ?? null
       );
     },
-    async listLogs(userId, limit = 50) {
+    async listLogs(userId, limit = 50, jobId?: string) {
       return gmailLogs
-        .filter((l) => l.userId === userId)
+        .filter((l) => l.userId === userId && (!jobId || l.jobId === jobId))
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
         .slice(0, Math.min(Math.max(limit, 1), 100));
     },
@@ -586,11 +591,14 @@ export function createInMemoryStores() {
       const record: GmailMessageLogEntity = {
         id: id("gmlog"),
         userId: data.userId,
+        jobId: data.jobId ?? null,
         action: data.action,
         idempotencyKey: data.idempotencyKey ?? null,
         gmailDraftId: data.gmailDraftId ?? null,
         gmailMessageId: data.gmailMessageId ?? null,
         recipientEmail: data.recipientEmail,
+        cc: data.cc ?? [],
+        bcc: data.bcc ?? [],
         subject: data.subject,
         createdAt: new Date(),
       };
@@ -643,16 +651,30 @@ export function createInMemoryStores() {
           slug: data.slug,
           isPublished: false,
           allowIndexing: data.allowIndexing,
+          templateId: data.templateId,
+          theme: data.theme,
+          accentColor: data.accentColor,
+          fontFamily: data.fontFamily,
+          displayName: data.displayName,
           headline: data.headline,
           about: data.about,
+          locationOverride: data.locationOverride,
+          availabilityOverride: data.availabilityOverride,
           profileImage: data.profileImage,
           contactEmail: data.contactEmail,
           showContactEmail: data.showContactEmail,
+          publicPhone: data.publicPhone,
+          showPhone: data.showPhone,
           showAvailability: data.showAvailability,
           visibleSections: { ...data.visibleSections },
           featuredProjectIds: [...data.featuredProjectIds],
           hiddenProjectIds: [...data.hiddenProjectIds],
           visibleLinkIds: [...data.visibleLinkIds],
+          certifications: Array.isArray(data.certifications) ? [...data.certifications] : [],
+          achievements: Array.isArray(data.achievements) ? [...data.achievements] : [],
+          careerSnapshot: data.careerSnapshot ?? null,
+          overriddenFields: [...data.overriddenFields],
+          lastSyncedAt: data.lastSyncedAt,
           createdAt: now,
           updatedAt: now,
         };
@@ -661,16 +683,30 @@ export function createInMemoryStores() {
         Object.assign(saved, {
           slug: data.slug,
           allowIndexing: data.allowIndexing,
+          templateId: data.templateId,
+          theme: data.theme,
+          accentColor: data.accentColor,
+          fontFamily: data.fontFamily,
+          displayName: data.displayName,
           headline: data.headline,
           about: data.about,
+          locationOverride: data.locationOverride,
+          availabilityOverride: data.availabilityOverride,
           profileImage: data.profileImage,
           contactEmail: data.contactEmail,
           showContactEmail: data.showContactEmail,
+          publicPhone: data.publicPhone,
+          showPhone: data.showPhone,
           showAvailability: data.showAvailability,
           visibleSections: { ...data.visibleSections },
           featuredProjectIds: [...data.featuredProjectIds],
           hiddenProjectIds: [...data.hiddenProjectIds],
           visibleLinkIds: [...data.visibleLinkIds],
+          certifications: Array.isArray(data.certifications) ? [...data.certifications] : [],
+          achievements: Array.isArray(data.achievements) ? [...data.achievements] : [],
+          careerSnapshot: data.careerSnapshot ?? null,
+          overriddenFields: [...data.overriddenFields],
+          lastSyncedAt: data.lastSyncedAt,
           updatedAt: now,
         });
       }
@@ -702,6 +738,47 @@ export function createInMemoryStores() {
     },
   };
 
+  const discoveredContactRepository: DiscoveredContactRepository = {
+    async listByUser(userId, filter) {
+      return discoveredContacts
+        .filter((c) => {
+          if (c.userId !== userId) return false;
+          if (filter?.jobId && c.jobId !== filter.jobId) return false;
+          if (filter?.company && !c.company.toLowerCase().includes(filter.company.trim().toLowerCase())) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => b.confidenceScore - a.confidenceScore || b.discoveredAt.getTime() - a.discoveredAt.getTime());
+    },
+    async upsertMany(userId, items) {
+      const out: DiscoveredContactEntity[] = [];
+      for (const item of items) {
+        const email = item.email.toLowerCase();
+        const domain = item.domain.toLowerCase();
+        const existing = discoveredContacts.find(
+          (c) => c.userId === userId && c.domain === domain && c.email === email,
+        );
+        if (existing) {
+          Object.assign(existing, item, { email, domain, discoveredAt: new Date() });
+          out.push(existing);
+        } else {
+          const created: DiscoveredContactEntity = {
+            id: id("dsc"),
+            userId,
+            ...item,
+            email,
+            domain,
+            discoveredAt: new Date(),
+          };
+          discoveredContacts.push(created);
+          out.push(created);
+        }
+      }
+      return out;
+    },
+  };
+
   return {
     users,
     refreshTokens,
@@ -709,6 +786,7 @@ export function createInMemoryStores() {
     referralContacts,
     gmailConnections,
     gmailLogs,
+    discoveredContacts,
     publicProfiles,
     publicProfileRedirects,
     authRepository,
@@ -717,5 +795,6 @@ export function createInMemoryStores() {
     referralsRepository,
     gmailRepository,
     publicProfileRepository,
+    discoveredContactRepository,
   };
 }

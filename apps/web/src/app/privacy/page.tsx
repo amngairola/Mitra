@@ -17,7 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 export const metadata: Metadata = {
   title: "Privacy & Security",
   description:
-    "How Mitra collects, protects, and uses your career profile, resume, AI drafting context, and optional Gmail permissions.",
+    "How Mitraa collects, protects, and uses your career profile, resume, AI drafting context, and optional Gmail permissions.",
 };
 
 function getPrivacyContactEmail(): string | null {
@@ -60,7 +60,7 @@ export default function PrivacyPage() {
             Your career data stays under your control
           </h1>
           <p className="text-sm leading-relaxed text-muted-foreground max-w-2xl">
-            Mitra processes career details, job postings, and outreach drafts solely to help you
+            Mitraa processes career details, job postings, and outreach drafts solely to help you
             organize applications and write personalized outreach. Below is a clear summary of what
             is stored, how it is protected, and how optional integrations work.
           </p>
@@ -75,7 +75,7 @@ export default function PrivacyPage() {
           </CardHeader>
           <CardContent className="text-sm leading-relaxed text-muted-foreground space-y-2">
             <p>
-              Mitra is a personal job application and referral workspace. We handle career
+              Mitraa is a personal job application and referral workspace. We handle career
               information and job application data only to provide personalized organization,
               profile management, and drafting assistance inside your account.
             </p>
@@ -137,7 +137,7 @@ export default function PrivacyPage() {
           </CardHeader>
           <CardContent className="space-y-3 text-sm leading-relaxed text-muted-foreground">
             <p>
-              Mitra implements practical safeguards across the application to protect your account
+              Mitraa implements practical safeguards across the application to protect your account
               and career data:
             </p>
             <ul className="list-disc space-y-1.5 pl-5">
@@ -169,7 +169,7 @@ export default function PrivacyPage() {
           <CardContent className="space-y-2.5 text-sm leading-relaxed text-muted-foreground">
             <ul className="list-disc space-y-1.5 pl-5">
               <li>
-                When you generate an email or LinkedIn message, Mitra sends only the relevant
+                When you generate an email or LinkedIn message, Mitraa sends only the relevant
                 structured profile fields, selected job details, contact context, and active
                 professional links to the configured AI model (Google Gemini).
               </li>
@@ -198,12 +198,12 @@ export default function PrivacyPage() {
           </CardHeader>
           <CardContent className="text-sm leading-relaxed text-muted-foreground">
             <ul className="list-disc space-y-1.5 pl-5">
-              <li>Connecting Gmail is completely optional and separate from signing in to Mitra.</li>
+              <li>Connecting Gmail is completely optional and separate from signing in to Mitraa.</li>
               <li>
                 Permissions are requested solely to create email drafts and send emails you
                 explicitly approve.
               </li>
-              <li>Mitra never sends emails automatically or reads unrelated inbox messages.</li>
+              <li>Mitraa never sends emails automatically or reads unrelated inbox messages.</li>
               <li>You can disconnect Gmail at any time from Settings.</li>
             </ul>
           </CardContent>
@@ -217,7 +217,7 @@ export default function PrivacyPage() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm leading-relaxed text-muted-foreground">
-            <p>Inside Mitra, you can directly manage and remove:</p>
+            <p>Inside Mitraa, you can directly manage and remove:</p>
             <ul className="list-disc space-y-1.5 pl-5">
               <li>Profile summary, preferences, skills, education, experience, and projects.</li>
               <li>Active PDF resume (uploading a new resume safely replaces and removes the old file).</li>
@@ -251,7 +251,7 @@ export default function PrivacyPage() {
             ) : (
               <p>
                 For privacy questions or data removal requests, reach out to the administrator or
-                support contact configured for this Mitra deployment.
+                support contact configured for this Mitraa deployment.
               </p>
             )}
           </CardContent>

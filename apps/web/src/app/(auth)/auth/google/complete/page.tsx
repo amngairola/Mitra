@@ -59,7 +59,7 @@ export default function GoogleAuthCompletePage() {
       <Loader2 className="h-6 w-6 animate-spin text-primary" />
       <h2 className="text-base font-semibold text-foreground">Completing Google Sign-In</h2>
       <p className="text-xs text-muted-foreground">
-        Verifying your identity with ApplyFlow and securing your session…
+        Verifying your identity with Mitraa and securing your session…
       </p>
     </div>
   );

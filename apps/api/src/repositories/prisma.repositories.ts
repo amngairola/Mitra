@@ -3,6 +3,7 @@ import { JOB_STATUS_VALUES, type JobStatus } from "@applyflow/shared";
 import { AppError } from "../utils/appError.js";
 import type {
   AuthRepository,
+  DiscoveredContactRepository,
   GmailRepository,
   JobsRepository,
   ProfileRepository,
@@ -57,6 +58,8 @@ export const prismaAuthRepository: AuthRepository = {
           passwordHash: input.passwordHash,
           authProvider: input.authProvider,
           googleId: input.googleId ?? null,
+          isDemo: input.isDemo ?? false,
+          planTier: input.planTier ?? "FREE",
           profile: { create: { summary: "" } },
         },
       });
@@ -575,9 +578,12 @@ export const prismaGmailRepository: GmailRepository = {
     });
   },
 
-  listLogs(userId, limit = 50) {
+  listLogs(userId, limit = 50, jobId?: string) {
     return prisma.gmailMessageLog.findMany({
-      where: { userId },
+      where: {
+        userId,
+        ...(jobId ? { jobId } : {}),
+      },
       orderBy: { createdAt: "desc" },
       take: Math.min(Math.max(limit, 1), 100),
     });
@@ -588,11 +594,14 @@ export const prismaGmailRepository: GmailRepository = {
       return await prisma.gmailMessageLog.create({
         data: {
           userId: data.userId,
+          jobId: data.jobId ?? null,
           action: data.action,
           idempotencyKey: data.idempotencyKey ?? null,
           gmailDraftId: data.gmailDraftId ?? null,
           gmailMessageId: data.gmailMessageId ?? null,
           recipientEmail: data.recipientEmail,
+          cc: data.cc ?? [],
+          bcc: data.bcc ?? [],
           subject: data.subject,
         },
       });
@@ -646,30 +655,58 @@ export const prismaPublicProfileRepository: PublicProfileRepository = {
             slug: data.slug,
             isPublished: false,
             allowIndexing: data.allowIndexing,
+            templateId: data.templateId,
+            theme: data.theme,
+            accentColor: data.accentColor,
+            fontFamily: data.fontFamily,
+            displayName: data.displayName,
             headline: data.headline,
             about: data.about,
+            locationOverride: data.locationOverride,
+            availabilityOverride: data.availabilityOverride,
             profileImage: data.profileImage,
             contactEmail: data.contactEmail,
             showContactEmail: data.showContactEmail,
+            publicPhone: data.publicPhone,
+            showPhone: data.showPhone,
             showAvailability: data.showAvailability,
             visibleSections: data.visibleSections as Prisma.InputJsonValue,
             featuredProjectIds: data.featuredProjectIds,
             hiddenProjectIds: data.hiddenProjectIds,
             visibleLinkIds: data.visibleLinkIds,
+            certifications: (data.certifications ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+            achievements: (data.achievements ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+            careerSnapshot: (data.careerSnapshot ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+            overriddenFields: data.overriddenFields,
+            lastSyncedAt: data.lastSyncedAt,
           },
           update: {
             slug: data.slug,
             allowIndexing: data.allowIndexing,
+            templateId: data.templateId,
+            theme: data.theme,
+            accentColor: data.accentColor,
+            fontFamily: data.fontFamily,
+            displayName: data.displayName,
             headline: data.headline,
             about: data.about,
+            locationOverride: data.locationOverride,
+            availabilityOverride: data.availabilityOverride,
             profileImage: data.profileImage,
             contactEmail: data.contactEmail,
             showContactEmail: data.showContactEmail,
+            publicPhone: data.publicPhone,
+            showPhone: data.showPhone,
             showAvailability: data.showAvailability,
             visibleSections: data.visibleSections as Prisma.InputJsonValue,
             featuredProjectIds: data.featuredProjectIds,
             hiddenProjectIds: data.hiddenProjectIds,
             visibleLinkIds: data.visibleLinkIds,
+            certifications: (data.certifications ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+            achievements: (data.achievements ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+            careerSnapshot: (data.careerSnapshot ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+            overriddenFields: data.overriddenFields,
+            lastSyncedAt: data.lastSyncedAt,
           },
         });
 
@@ -695,5 +732,62 @@ export const prismaPublicProfileRepository: PublicProfileRepository = {
       where: { userId },
       data: { isPublished },
     });
+  },
+};
+
+export const prismaDiscoveredContactRepository: DiscoveredContactRepository = {
+  listByUser(userId, filter) {
+    return prisma.discoveredContact.findMany({
+      where: {
+        userId,
+        ...(filter?.jobId ? { jobId: filter.jobId } : {}),
+        ...(filter?.company
+          ? { company: { contains: filter.company.trim(), mode: "insensitive" } }
+          : {}),
+      },
+      orderBy: [{ confidenceScore: "desc" }, { discoveredAt: "desc" }],
+      take: 100,
+    });
+  },
+
+  async upsertMany(userId, items) {
+    const results = [];
+    for (const item of items) {
+      const normalizedEmail = item.email.toLowerCase();
+      const normalizedDomain = item.domain.toLowerCase();
+      const saved = await prisma.discoveredContact.upsert({
+        where: {
+          userId_domain_email: {
+            userId,
+            domain: normalizedDomain,
+            email: normalizedEmail,
+          },
+        },
+        create: {
+          userId,
+          jobId: item.jobId,
+          company: item.company,
+          domain: normalizedDomain,
+          name: item.name,
+          designation: item.designation,
+          email: normalizedEmail,
+          sourceUrl: item.sourceUrl,
+          verificationStatus: item.verificationStatus,
+          confidenceScore: item.confidenceScore,
+        },
+        update: {
+          jobId: item.jobId ?? undefined,
+          company: item.company,
+          name: item.name ?? undefined,
+          designation: item.designation,
+          sourceUrl: item.sourceUrl,
+          verificationStatus: item.verificationStatus,
+          confidenceScore: item.confidenceScore,
+          discoveredAt: new Date(),
+        },
+      });
+      results.push(saved);
+    }
+    return results;
   },
 };

@@ -6,7 +6,7 @@ import { z } from "zod";
  * to guarantee request/response shape consistency.
  */
 export const databaseHealthSchema = z.object({
-  status: z.enum(["connected", "disconnected"]),
+  status: z.enum(["connected", "disconnected", "skipped"]),
   message: z.string().optional(),
 });
 

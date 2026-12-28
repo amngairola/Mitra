@@ -16,19 +16,30 @@ export interface GmailConnectUrlResponse {
   authorizationUrl: string;
 }
 
+const optionalEmailListSchema = z
+  .array(z.string().trim().email("Enter a valid email address").max(255))
+  .max(20)
+  .optional();
+
 export const createGmailDraftSchema = z.object({
   to: z.string().trim().email("Enter a valid recipient email address").max(255),
+  cc: optionalEmailListSchema,
+  bcc: optionalEmailListSchema,
   subject: z.string().trim().min(1, "Subject is required").max(300),
   body: z.string().trim().min(1, "Email body is required").max(50000),
   htmlBody: z.string().max(100000).optional(),
+  jobId: z.string().trim().min(1).max(128).optional(),
 });
 export type CreateGmailDraftRequest = z.infer<typeof createGmailDraftSchema>;
 
 export const sendGmailEmailSchema = z.object({
   to: z.string().trim().email("Enter a valid recipient email address").max(255),
+  cc: optionalEmailListSchema,
+  bcc: optionalEmailListSchema,
   subject: z.string().trim().min(1, "Subject is required").max(300),
   body: z.string().trim().min(1, "Email body is required").max(50000),
   htmlBody: z.string().max(100000).optional(),
+  jobId: z.string().trim().min(1).max(128).optional(),
   idempotencyKey: z
     .string()
     .trim()
@@ -54,10 +65,13 @@ export interface GmailSendResponse {
 
 export interface GmailMessageLogDTO {
   id: string;
+  jobId?: string | null;
   action: "DRAFT" | "SENT";
   gmailDraftId: string | null;
   gmailMessageId: string | null;
   recipientEmail: string;
+  cc?: string[];
+  bcc?: string[];
   subject: string;
   createdAt: string;
 }

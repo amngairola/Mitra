@@ -9,6 +9,9 @@ dotenv.config({ path: path.resolve(currentDir, "../../.env") });
 
 const isProd = process.env.NODE_ENV === "production";
 
+const optionalBlankToUndefined = (value: unknown) =>
+  typeof value === "string" && value.trim() === "" ? undefined : value;
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().max(65535).default(4000),
@@ -42,6 +45,32 @@ const envSchema = z.object({
   GMAIL_TOKEN_ENCRYPTION_KEY: z.string().trim().optional().default(""),
   GEMINI_API_KEY: z.string().trim().optional().default(""),
   GEMINI_MODEL: z.string().trim().min(1).default("gemini-2.5-flash"),
+  HF_TOKEN: z.string().trim().optional().default(""),
+  HF_BASE_URL: z.preprocess(
+    optionalBlankToUndefined,
+    z
+      .string()
+      .trim()
+      .url("HF_BASE_URL must be a valid URL")
+      .refine((u) => /^https?:\/\//i.test(u), "HF_BASE_URL must use http:// or https://")
+      .default("https://router.huggingface.co/v1"),
+  ),
+  HF_MODEL: z.preprocess(
+    optionalBlankToUndefined,
+    z.string().trim().min(1).default("Qwen/Qwen3-14B"),
+  ),
+  HF_EMAIL_TEMPERATURE: z.preprocess(
+    optionalBlankToUndefined,
+    z.coerce.number().min(0).max(2).default(0.7),
+  ),
+  HF_EMAIL_MAX_TOKENS: z.preprocess(
+    optionalBlankToUndefined,
+    z.coerce.number().int().min(128).max(4096).default(900),
+  ),
+  HF_TIMEOUT_MS: z.preprocess(
+    optionalBlankToUndefined,
+    z.coerce.number().int().min(2000).max(120000).default(25000),
+  ),
   FRONTEND_URL: z.string().trim().url().optional(),
   UPLOAD_DIR: z.string().trim().min(1).default("./uploads/resumes"),
   MAX_RESUME_SIZE_MB: z.coerce.number().positive().max(25).default(5),

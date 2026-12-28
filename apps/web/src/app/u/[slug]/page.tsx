@@ -120,12 +120,31 @@ export default async function PublicPortfolioPage({
     ? `${canonicalOrigin}/u/${encodeURIComponent(result.portfolio.slug)}`
     : undefined;
 
+  const p = result.portfolio;
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "Person",
+    ...(p.name ? { name: p.name } : {}),
+    ...(p.headline ? { jobTitle: p.headline } : {}),
+    ...(p.about ? { description: p.about.slice(0, 300) } : {}),
+    ...(shareUrl ? { url: shareUrl } : {}),
+    ...(p.profileImage ? { image: p.profileImage } : {}),
+    ...(p.links.length > 0 ? { sameAs: p.links.map((l) => l.url) } : {}),
+  };
+  const safeJsonLd = JSON.stringify(jsonLd).replace(/</g, "\\u003c");
+
   return (
-    <PublicPortfolioView
-      portfolio={result.portfolio}
-      shareUrl={shareUrl}
-      isPublished
-      previewMode={false}
-    />
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: safeJsonLd }}
+      />
+      <PublicPortfolioView
+        portfolio={result.portfolio}
+        shareUrl={shareUrl}
+        isPublished
+        previewMode={false}
+      />
+    </>
   );
 }

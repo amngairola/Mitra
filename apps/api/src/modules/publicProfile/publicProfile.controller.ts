@@ -36,6 +36,11 @@ export function createPublicProfileController(
     res.status(200).json(preview);
   };
 
+  const sync: RequestHandler = async (req, res) => {
+    const result = await publicProfileService.syncFromCareerProfile(getAuthenticatedUserId(req));
+    res.status(200).json(result);
+  };
+
   const publish: RequestHandler = async (req, res) => {
     const settings = await publicProfileService.setPublished(getAuthenticatedUserId(req), true);
     res.status(200).json({ settings });
@@ -67,6 +72,7 @@ export function createPublicProfileController(
   return {
     getMe,
     updateMe,
+    sync,
     getPreview,
     publish,
     unpublish,

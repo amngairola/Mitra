@@ -14,8 +14,9 @@ export const gmailService = {
     return apiClient.get<GmailConnectionStatusDTO>("/api/gmail/status", { signal });
   },
 
-  async listLogs(signal?: AbortSignal): Promise<GmailMessageLogDTO[]> {
-    const res = await apiClient.get<{ logs: GmailMessageLogDTO[] }>("/api/gmail/logs", {
+  async listLogs(jobId?: string, signal?: AbortSignal): Promise<GmailMessageLogDTO[]> {
+    const suffix = jobId ? `?jobId=${encodeURIComponent(jobId)}` : "";
+    const res = await apiClient.get<{ logs: GmailMessageLogDTO[] }>(`/api/gmail/logs${suffix}`, {
       signal,
     });
     return res.logs;

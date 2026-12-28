@@ -7,6 +7,8 @@ import { errorHandler } from "./middleware/errorHandler.js";
 import { notFoundHandler } from "./middleware/notFound.js";
 import { createRequireAuth } from "./middleware/requireAuth.js";
 import { AuthService } from "./modules/auth/auth.service.js";
+import { ContactsService } from "./modules/contacts/contacts.service.js";
+import { DemoService } from "./modules/demo/demo.service.js";
 import {
   createDefaultGmailOAuthAdapter,
   getDefaultGmailOAuthConfig,
@@ -14,9 +16,9 @@ import {
   type GmailOAuthAdapter,
   type GmailOAuthConfig,
 } from "./modules/gmail/gmail.service.js";
+import { EmailGenerationService } from "./modules/ai/emailGenerationService.js";
 import { JobsService } from "./modules/jobs/jobs.service.js";
 import {
-  createDefaultGeminiOutreachRunner,
   OutreachService,
   type OutreachLlmRunner,
 } from "./modules/outreach/outreach.service.js";
@@ -25,6 +27,7 @@ import { PublicProfileService } from "./modules/publicProfile/publicProfile.serv
 import { ReferralsService } from "./modules/referrals/referrals.service.js";
 import type {
   AuthRepository,
+  DiscoveredContactRepository,
   GmailRepository,
   JobsRepository,
   ProfileRepository,
@@ -33,6 +36,7 @@ import type {
 } from "./repositories/contracts.js";
 import {
   prismaAuthRepository,
+  prismaDiscoveredContactRepository,
   prismaGmailRepository,
   prismaJobsRepository,
   prismaProfileRepository,
@@ -52,9 +56,11 @@ export interface CreateAppOptions {
   publicProfileRepository?: PublicProfileRepository;
   jobsRepository?: JobsRepository;
   referralsRepository?: ReferralsRepository;
+  discoveredContactRepository?: DiscoveredContactRepository;
   gmailRepository?: GmailRepository;
   gmailOAuthConfig?: GmailOAuthConfig;
   gmailOAuthAdapter?: GmailOAuthAdapter;
+  emailGenerationService?: EmailGenerationService;
   outreachLlmRunner?: OutreachLlmRunner;
   googleTokenVerifier?: GoogleTokenVerifier;
   resumeStorage?: ResumeStorage;
@@ -77,12 +83,17 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const ocrEngine = options.ocrEngine ?? defaultTesseractOcrEngine;
   const urlFetcher = options.urlFetcher ?? createSafePublicUrlFetcher();
 
+  const authRepo = options.authRepository ?? prismaAuthRepository;
   const profileRepo = options.profileRepository ?? prismaProfileRepository;
+  const publicProfileRepo = options.publicProfileRepository ?? prismaPublicProfileRepository;
   const jobsRepo = options.jobsRepository ?? prismaJobsRepository;
   const referralsRepo = options.referralsRepository ?? prismaReferralsRepository;
+  const gmailRepo = options.gmailRepository ?? prismaGmailRepository;
+  const discoveredContactRepo =
+    options.discoveredContactRepository ?? prismaDiscoveredContactRepository;
 
   const authService = new AuthService(
-    options.authRepository ?? prismaAuthRepository,
+    authRepo,
     options.googleTokenVerifier ?? defaultGoogleTokenVerifier,
     tokenConfig,
   );
@@ -90,23 +101,33 @@ export function createApp(options: CreateAppOptions = {}): Express {
     profileRepo,
     options.resumeStorage ?? localDiskResumeStorage,
   );
-  const publicProfileService = new PublicProfileService(
-    options.publicProfileRepository ?? prismaPublicProfileRepository,
-    profileRepo,
-  );
-  const jobsService = new JobsService(jobsRepo, ocrEngine, urlFetcher);
+  const publicProfileService = new PublicProfileService(publicProfileRepo, profileRepo);
+  const jobsService = new JobsService(jobsRepo, ocrEngine, urlFetcher, gmailRepo);
   const referralsService = new ReferralsService(referralsRepo, ocrEngine);
+  const contactsService = new ContactsService(discoveredContactRepo, jobsRepo, urlFetcher);
+  const demoService = new DemoService(
+    authRepo,
+    authService,
+    profileRepo,
+    jobsRepo,
+    referralsRepo,
+    gmailRepo,
+    publicProfileRepo,
+  );
   const outreachService = new OutreachService(
     profileRepo,
     referralsRepo,
     jobsRepo,
-    options.outreachLlmRunner ?? createDefaultGeminiOutreachRunner(),
+    options.emailGenerationService ?? options.outreachLlmRunner,
+    gmailRepo,
   );
   const gmailConfig = options.gmailOAuthConfig ?? getDefaultGmailOAuthConfig();
   const gmailService = new GmailService(
-    options.gmailRepository ?? prismaGmailRepository,
+    gmailRepo,
     gmailConfig,
     options.gmailOAuthAdapter ?? createDefaultGmailOAuthAdapter(gmailConfig),
+    authRepo,
+    jobsRepo,
   );
   const requireAuth = createRequireAuth(tokenConfig);
 
@@ -118,6 +139,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
       publicProfileService,
       jobsService,
       referralsService,
+      contactsService,
+      demoService,
       gmailService,
       outreachService,
       requireAuth,

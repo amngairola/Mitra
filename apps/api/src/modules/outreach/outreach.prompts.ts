@@ -1,10 +1,38 @@
-import type { OutreachChannel } from "@applyflow/shared";
+import type { OutreachAction, OutreachChannel, OutreachTone } from "@applyflow/shared";
 import type { OutreachContext } from "./outreach.types.js";
 
 export interface BuiltOutreachPrompt {
   systemPrompt: string;
   userPrompt: string;
 }
+
+export const TONE_GUIDANCE: Record<OutreachTone, string> = {
+  professional_direct:
+    "Tone: Professional and Direct — crisp, respectful, well-structured, zero fluff.",
+  friendly_conversational:
+    "Tone: Friendly and Conversational — warm, approachable, natural human phrasing without over-familiarity.",
+  technical_detailed:
+    "Tone: Technical and Detailed — emphasize real architecture, APIs, trade-offs, and stack choices from verified evidence.",
+  startup_focused:
+    "Tone: Startup-Focused — emphasize shipping velocity, product ownership, independent execution, and practical outcomes.",
+  concise_confident:
+    "Tone: Concise and Confident — tight sentences, minimal words, high signal, self-assured without arrogance.",
+};
+
+const ACTION_GUIDANCE: Record<Exclude<OutreachAction, "generate">, string> = {
+  rewrite:
+    "Rewrite the existing draft cleanly to sound sharper, more human, and better aligned with the verified career facts. Preserve every true fact; remove filler.",
+  shorten:
+    "Shorten the existing draft substantially (target 60–95 words for email, 30–55 words for LinkedIn) while keeping the strongest verified evidence and clear call to action.",
+  expand:
+    "Expand the existing draft slightly with relevant verified engineering context (still keeping email under ~180 words) without adding fluff or unverified claims.",
+  make_technical:
+    "Revise the existing draft to be more technically grounded, highlighting specific verified engineering decisions, APIs, databases, or architectures.",
+  make_conversational:
+    "Revise the existing draft to feel warmer, simpler, and more natural — like a real software engineer writing directly to another person.",
+  improve_subject:
+    "Keep the existing email body intact and generate 3 stronger, clearer, non-clickbait subject lines grounded strictly in the draft and verified context.",
+};
 
 export const STARTUP_COLD_EMAIL_EXAMPLES: ReadonlyArray<{ title: string; content: string }> = [
   {
@@ -43,6 +71,28 @@ Two pieces of work most relevant to this role:
 I'd welcome the chance to discuss how this background maps to what your team is building next.
 
 Resume & work: [Resume URL]
+
+Best,
+[Name]`,
+  },
+];
+
+export const RECRUITER_EMAIL_EXAMPLES: ReadonlyArray<{ title: string; content: string }> = [
+  {
+    title: "Recruiter Outreach Example 1 — Scannable fit summary",
+    content: `Subject: [Role] candidate — [Core Stack] | [Name]
+
+Hi [Recruiter Name],
+
+I saw the [Role] opening at [Company] and wanted to reach out directly. My recent experience maps closely to the role's core requirements: [Matched Skills].
+
+Highlights:
+- Built [Project] using [Stack], deployed live with full API and auth flows.
+- [Internship / Experience highlight if verified].
+
+Would be glad to share anything else helpful or schedule a brief intro call.
+
+Resume: [Resume URL]
 
 Best,
 [Name]`,
@@ -159,55 +209,68 @@ Best,
   },
 ];
 
-const BASE_SYSTEM_PROMPT = `You are an expert technical recruiter, startup hiring specialist, and professional cold-email writer.
+export const GENERAL_EMAIL_EXAMPLES: ReadonlyArray<{ title: string; content: string }> = [
+  {
+    title: "General Professional Email Example 1 — Direct and clear note",
+    content: `Subject: Quick follow-up regarding [Topic]
 
-Your task is to write highly personalized, concise, technically credible emails using the candidate's verified career information and the target company's job requirements.
+Hi [Recipient],
 
-You must understand the candidate before writing.
+[Clear purpose in one concise sentence.]
 
-Never write generic application emails.
+[Relevant verified context or next step in 1–2 sentences.]
 
-Never fabricate skills, experience, projects, metrics, relationships, achievements, company information, or hiring details.
+Let me know what works best on your end.
 
-Select the strongest relevant evidence from the candidate's profile.
+Best,
+[Name]`,
+  },
+];
 
-Explain why that evidence matters for the specific role.
+const BASE_SYSTEM_PROMPT = `You are a real software engineer and technical outreach specialist writing concise, credible, human emails and messages.
 
-Prioritize real engineering work over generic claims.
+Prioritize:
+- Relevance over quantity.
+- Evidence over exaggeration.
+- Clarity over fancy vocabulary.
+- Personalization over generic templates.
+- Human communication over AI-sounding language.
 
-Write naturally, confidently, and professionally.
+STRICT RULES:
+- Never fabricate skills, experience, projects, metrics, years of experience, companies, relationships, dates, or hiring details.
+- Tone must NEVER change or exaggerate any facts.
+- Select only the 2–4 strongest relevant facts from the candidate's verified profile. Do NOT dump the entire resume.
+- Explain briefly why that evidence matters for this specific role or recipient.
+- If information is missing, omit it honestly instead of inventing it.
+- Do NOT write generic AI boilerplate such as:
+  "I hope this email finds you well", "I am thrilled to apply", "I am excited to apply",
+  "I am writing to express my interest", "keen interest", "perfect fit", "dream company",
+  "passionate about technology", "hardworking individual", "eager to contribute to your organization",
+  "Please find my resume attached for your consideration".
+- Keep most emails between 90 and 160 words (excluding subject and signature).
+- Never include HTML tags, markdown fences, bold markers, or code blocks inside subject or body.
+- Never include <think> tags or chain-of-thought reasoning in your output.`;
 
-Do not sound desperate, overly flattering, robotic, or AI-generated.
+function buildSystemPrompt(channel: OutreachChannel, action: OutreachAction): string {
+  if (action === "improve_subject") {
+    return [
+      BASE_SYSTEM_PROMPT,
+      "",
+      "SUBJECT LINE IMPROVEMENT RULES:",
+      '- Return strictly valid JSON: { "alternatives": [ { "style": "concise" | "technical" | "startup", "label": string, "subject": string, "body": string } ], "includedFacts": string[], "omittedFacts": string[], "warnings": string[] }.',
+      "- Generate 3 distinct, specific, non-clickbait subject lines (max 80 characters each).",
+      "- Keep the provided draft body unchanged in every alternative.",
+    ].join("\n");
+  }
 
-Do not repeat the complete resume.
-
-Do not use unnecessary introductory sentences.
-
-Use a clear subject line and a compelling opening.
-
-Keep most cold emails between 100 and 160 words, excluding subject and signature.
-
-For founder outreach, focus on ownership, execution, and product-building ability.
-
-For referral requests, remain respectful and make the request easy to understand.
-
-Select only relevant professional links.
-
-If information is missing, omit it instead of inventing it.
-
-Return valid structured output with separate subject and email body.`;
-
-function buildSystemPrompt(channel: OutreachChannel): string {
   if (channel === "linkedin") {
     return [
       BASE_SYSTEM_PROMPT,
       "",
       "LINKEDIN FORMAT RULES:",
-      "- Return strictly valid JSON: { \"alternatives\": [ { \"style\": \"concise\" | \"project_focused\" | \"friendly\", \"label\": string, \"subject\": null, \"body\": string } ] }.",
+      '- Return strictly valid JSON: { "alternatives": [ { "style": "concise" | "project_focused" | "friendly", "label": string, "subject": null, "body": string } ], "includedFacts": string[], "omittedFacts": string[], "warnings": string[] }.',
       "- Generate 3 genuinely distinct LinkedIn messages (~40–80 words each), short conversational paragraphs, NO subject line.",
-      "- Do NOT write email-style paragraphs and strip the subject line.",
-      "- Never include HTML tags, markdown fences, or URLs not present in the verified links list.",
-      "- Never use generic filler phrases like 'I am passionate about technology', 'hardworking individual', 'eager to contribute to your organization', or 'Please find my resume attached for your consideration'.",
+      "- Never include URLs not present in the verified links list.",
     ].join("\n");
   }
 
@@ -215,29 +278,35 @@ function buildSystemPrompt(channel: OutreachChannel): string {
     BASE_SYSTEM_PROMPT,
     "",
     "EMAIL FORMAT RULES:",
-    "- Return strictly valid JSON: { \"alternatives\": [ { \"style\": \"concise\" | \"technical\" | \"startup\", \"label\": string, \"subject\": string, \"body\": string } ] }.",
+    '- Return strictly valid JSON: { "alternatives": [ { "style": "concise" | "technical" | "startup", "label": string, "subject": string, "body": string } ], "includedFacts": string[], "omittedFacts": string[], "warnings": string[] }.',
     "- Generate 3 genuinely different alternatives:",
     "  1. style='concise', label='Concise & Direct' — short, confident, minimal.",
-    "  2. style='technical', label='Technical & Project-Focused' — highlights engineering decisions and 1–2 relevant projects.",
-    "  3. style='startup', label='Startup-Focused' — emphasizes ownership, execution, and product-building ability.",
+    "  2. style='technical', label='Technical & Project-Focused' — highlights verified architecture and 1–2 relevant projects.",
+    "  3. style='startup', label='Startup-Focused' — emphasizes ownership, shipping velocity, and product-building ability.",
     "- Use a maximum of 1–2 verified projects per email.",
-    "- Include only URLs from the verified Selected Links list (when useful and relevant). Never invent URLs.",
-    "- Do NOT use generic filler phrases: 'I am passionate about technology', 'I am a hardworking individual', 'I am eager to contribute to your organization', or 'Please find my resume attached for your consideration'.",
-    "- Never include HTML tags, markdown formatting, bold markers, or code fences inside subject or body.",
+    "- Include only URLs from the verified Selected Links list when useful and relevant. Never invent URLs.",
   ].join("\n");
 }
 
 function formatSharedContextBlock(ctx: OutreachContext): string {
-  const { career, company, job, recipient } = ctx;
+  const { career, company, job, recipient, analysis } = ctx;
   const lines: string[] = [
+    TONE_GUIDANCE[ctx.tone],
+    "",
     "VERIFIED TARGET CONTEXT:",
-    `- Company: ${company.name}`,
+    `- Company: ${company.name || "Not specified"}`,
   ];
   if (company.stage) lines.push(`- Company stage: ${company.stage}`);
   if (company.description) lines.push(`- Company focus: ${company.description}`);
   if (job?.title) lines.push(`- Target role: ${job.title}`);
-  if (job?.requirements.length) {
-    lines.push(`- Extracted job requirements: ${job.requirements.join(", ")}`);
+  if (analysis.requiredSkills.length) {
+    lines.push(`- Extracted job requirements: ${analysis.requiredSkills.join(", ")}`);
+  }
+  if (analysis.matchedSkills.length) {
+    lines.push(`- Matched verified skills: ${analysis.matchedSkills.join(", ")}`);
+  }
+  if (analysis.gaps.length) {
+    lines.push(`- Unverified requirements / gaps (DO NOT claim): ${analysis.gaps.join(", ")}`);
   }
   if (job?.description) {
     lines.push(`- Job description excerpt: ${job.description.slice(0, 600)}`);
@@ -247,7 +316,12 @@ function formatSharedContextBlock(ctx: OutreachContext): string {
   if (recipient?.relationship) {
     lines.push(`- Explicit relationship context: ${recipient.relationship}`);
   } else if (ctx.purpose === "referral") {
-    lines.push("- Explicit relationship context: None (do NOT imply prior friendship or shared history).");
+    lines.push(
+      "- Explicit relationship context: None (do NOT imply prior friendship or shared history).",
+    );
+  }
+  if (ctx.previousContactDate) {
+    lines.push(`- Verified previous contact date: ${ctx.previousContactDate}`);
   }
 
   lines.push("", "VERIFIED CANDIDATE CONTEXT:");
@@ -261,7 +335,10 @@ function formatSharedContextBlock(ctx: OutreachContext): string {
   if (career.education.length) {
     lines.push(
       `- Education: ${career.education
-        .map((e) => `${e.degree} in ${e.fieldOfStudy}, ${e.institution}`)
+        .map((e) => {
+          const grad = e.endDate ? ` (${e.endDate.slice(0, 4)})` : "";
+          return `${e.degree} in ${e.fieldOfStudy}, ${e.institution}${grad}`;
+        })
         .join("; ")}`,
     );
   }
@@ -288,6 +365,13 @@ function formatSharedContextBlock(ctx: OutreachContext): string {
             .join(" | ");
           return `  * ${p.name}${tech}: ${p.description}${urls ? ` (${urls})` : ""}`;
         })
+        .join("\n")}`,
+    );
+  }
+  if (analysis.relevantAchievements.length) {
+    lines.push(
+      `- Verified quantified highlights:\n${analysis.relevantAchievements
+        .map((a) => `  * ${a}`)
         .join("\n")}`,
     );
   }
@@ -324,9 +408,9 @@ function buildSectionPrompt(
   examples: ReadonlyArray<{ title: string; content: string }>,
 ): BuiltOutreachPrompt {
   return {
-    systemPrompt: buildSystemPrompt(ctx.channel),
+    systemPrompt: buildSystemPrompt(ctx.channel, ctx.action),
     userPrompt: [
-      `OUTREACH PURPOSE: ${ctx.purpose} (channel: ${ctx.channel}, mode: ${ctx.mode})`,
+      `OUTREACH PURPOSE: ${ctx.purpose} (channel: ${ctx.channel}, mode: ${ctx.mode}, tone: ${ctx.tone})`,
       objective,
       "",
       "STYLE REFERENCE EXAMPLES (do NOT copy verbatim; adapt structure to verified context only):",
@@ -342,10 +426,16 @@ function buildSectionPrompt(
 export function buildJobApplicationPrompt(context: OutreachContext): BuiltOutreachPrompt {
   return buildSectionPrompt(
     context,
-    context.purpose === "recruiter_outreach"
-      ? "Write concise recruiter outreach linking verified engineering evidence directly to the role requirements, ending with a clear next step."
-      : "Write a specific, evidence-backed job application email showing who the candidate is, 1–2 relevant things they built, why it fits this company/role, and a clear call to action.",
+    "Write a specific, evidence-backed job application email showing who the candidate is, 1–2 relevant things they built, why it fits this company/role, and a clear call to action.",
     JOB_APPLICATION_EXAMPLES,
+  );
+}
+
+export function buildRecruiterEmailPrompt(context: OutreachContext): BuiltOutreachPrompt {
+  return buildSectionPrompt(
+    context,
+    "Write a crisp, easily scannable recruiter/HR email highlighting matched role skills, 1–2 concrete projects or experience items, and a friction-free next step.",
+    RECRUITER_EMAIL_EXAMPLES,
   );
 }
 
@@ -373,13 +463,35 @@ export function buildReferralEmailPrompt(context: OutreachContext): BuiltOutreac
   );
 }
 
+export function buildFollowUpPrompt(context: OutreachContext): BuiltOutreachPrompt {
+  const stage =
+    context.purpose === "follow_up_assessment"
+      ? "Write a polite, concise follow-up email after completing a technical assessment."
+      : "Write a polite, concise follow-up email after submitting a job application.";
+  const dateNote = context.previousContactDate
+    ? ` Verified prior outreach date: ${context.previousContactDate}.`
+    : " Do NOT invent a specific prior send date.";
+  return buildSectionPrompt(context, `${stage}${dateNote}`, FOLLOW_UP_EXAMPLES);
+}
+
+export function buildGeneralProfessionalEmailPrompt(context: OutreachContext): BuiltOutreachPrompt {
+  return buildSectionPrompt(
+    context,
+    "Write a clear, natural, professional email tailored to the user's custom instruction and verified career profile without generic filler.",
+    GENERAL_EMAIL_EXAMPLES,
+  );
+}
+
 export function buildLinkedInOutreachPrompt(context: OutreachContext): BuiltOutreachPrompt {
   const formatInstruction: Record<string, string> = {
     connection: "Format: short LinkedIn connection request note (~40–65 words).",
-    message_after_connecting: "Format: warm conversational message right after connecting (~45–80 words).",
-    direct_referral: "Format: concise direct referral request referencing verified skills or a project (~45–80 words).",
+    message_after_connecting:
+      "Format: warm conversational message right after connecting (~45–80 words).",
+    direct_referral:
+      "Format: concise direct referral request referencing verified skills or a project (~45–80 words).",
     follow_up: "Format: follow-up after connecting (~40–75 words).",
-    follow_up_no_response: "Format: polite, zero-pressure follow-up after no response (~35–65 words).",
+    follow_up_no_response:
+      "Format: polite, zero-pressure follow-up after no response (~35–65 words).",
   };
   return buildSectionPrompt(
     context,
@@ -388,15 +500,32 @@ export function buildLinkedInOutreachPrompt(context: OutreachContext): BuiltOutr
   );
 }
 
-export function buildFollowUpPrompt(context: OutreachContext): BuiltOutreachPrompt {
-  const stage =
-    context.purpose === "follow_up_assessment"
-      ? "Write a polite, concise follow-up email after completing a technical assessment."
-      : "Write a polite, concise follow-up email after submitting a job application.";
-  return buildSectionPrompt(context, stage, FOLLOW_UP_EXAMPLES);
+export function buildEmailRefinementPrompt(context: OutreachContext): BuiltOutreachPrompt {
+  const instruction =
+    context.action !== "generate"
+      ? ACTION_GUIDANCE[context.action]
+      : "Refine the existing draft cleanly.";
+  return {
+    systemPrompt: buildSystemPrompt(context.channel, context.action),
+    userPrompt: [
+      `OUTREACH EDIT ACTION: ${context.action} (purpose: ${context.purpose}, channel: ${context.channel}, tone: ${context.tone})`,
+      instruction,
+      "",
+      "EXISTING DRAFT:",
+      context.existingSubject ? `Subject: ${context.existingSubject}` : "Subject: (none)",
+      context.existingBody ?? "(empty)",
+      "",
+      formatSharedContextBlock(context),
+      "",
+      "Return 3 genuinely distinct refined alternatives now as JSON only.",
+    ].join("\n"),
+  };
 }
 
 export function selectAndBuildPrompt(context: OutreachContext): BuiltOutreachPrompt {
+  if (context.action !== "generate") {
+    return buildEmailRefinementPrompt(context);
+  }
   if (context.channel === "linkedin") {
     return buildLinkedInOutreachPrompt(context);
   }
@@ -405,12 +534,15 @@ export function selectAndBuildPrompt(context: OutreachContext): BuiltOutreachPro
       return buildStartupColdEmailPrompt(context);
     case "founder_outreach":
       return buildFounderOutreachPrompt(context);
+    case "recruiter_outreach":
+      return buildRecruiterEmailPrompt(context);
     case "referral":
       return buildReferralEmailPrompt(context);
     case "follow_up_application":
     case "follow_up_assessment":
       return buildFollowUpPrompt(context);
-    case "recruiter_outreach":
+    case "general":
+      return buildGeneralProfessionalEmailPrompt(context);
     case "job_application":
     default:
       return buildJobApplicationPrompt(context);

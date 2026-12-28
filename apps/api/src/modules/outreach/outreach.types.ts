@@ -1,11 +1,14 @@
 import type {
   EducationDTO,
   ExperienceDTO,
+  OutreachAction,
+  OutreachAnalysisDTO,
   OutreachChannel,
   OutreachMode,
   OutreachPurpose,
   OutreachRelevanceItemDTO,
   OutreachSelectedLinkDTO,
+  OutreachTone,
   ProfessionalLinkDTO,
   ProjectDTO,
   SkillDTO,
@@ -24,10 +27,19 @@ export interface CareerContext {
     availability?: string;
     location?: string;
   };
-  education: Array<Pick<EducationDTO, "institution" | "degree" | "fieldOfStudy" | "startDate" | "endDate" | "description">>;
-  experience: Array<Pick<ExperienceDTO, "company" | "designation" | "description" | "startDate" | "endDate">>;
+  education: Array<
+    Pick<
+      EducationDTO,
+      "institution" | "degree" | "fieldOfStudy" | "startDate" | "endDate" | "description"
+    >
+  >;
+  experience: Array<
+    Pick<ExperienceDTO, "company" | "designation" | "description" | "startDate" | "endDate">
+  >;
   skills: Array<Pick<SkillDTO, "name">>;
-  projects: Array<Pick<ProjectDTO, "name" | "description" | "technologies" | "projectUrl" | "githubUrl">>;
+  projects: Array<
+    Pick<ProjectDTO, "name" | "description" | "technologies" | "projectUrl" | "githubUrl">
+  >;
   links: {
     resume?: string;
     portfolio?: string;
@@ -51,6 +63,8 @@ export interface OutreachContext {
   channel: OutreachChannel;
   purpose: OutreachPurpose;
   mode: OutreachMode;
+  tone: OutreachTone;
+  action: OutreachAction;
   career: CareerContext;
   company: {
     name: string;
@@ -73,7 +87,11 @@ export interface OutreachContext {
   rankedExperience: CareerContext["experience"];
   rankedSkills: string[];
   relevanceMap: OutreachRelevanceItemDTO[];
+  analysis: OutreachAnalysisDTO;
   selectedLinks: OutreachSelectedLinkDTO[];
   missingProfileHints: string[];
+  previousContactDate?: string;
+  existingSubject?: string;
+  existingBody?: string;
   customInstructions?: string;
 }
