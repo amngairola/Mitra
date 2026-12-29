@@ -55,8 +55,22 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
           emailVerified: true,
         };
       }
+      if (idToken.startsWith("pg-google|")) {
+        const [, sub, email, name] = idToken.split("|");
+        if (sub && email) {
+          return {
+            googleId: sub,
+            email: email.toLowerCase(),
+            name: name || "Postgres Google User",
+            emailVerified: true,
+          };
+        }
+      }
       throw new AppError(401, "INVALID_GOOGLE_TOKEN", "Google ID token verification failed");
     };
+
+    const googleTokenFor = (email: string, name: string) =>
+      `pg-google|google-sub-${email.toLowerCase()}|${email.toLowerCase()}|${name}`;
 
     const makeApp = () =>
       createApp({
@@ -86,35 +100,36 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
       expect((await request(app).get("/api/jobs")).status).toBe(401);
       expect((await request(app).get("/api/referrals")).status).toBe(401);
 
-      // Register Alice & Bob
-      const regA = await request(app).post("/api/auth/register").send({
-        name: "Postgres Alice",
-        email: emailA,
-        password: "StrongPassword123",
-      });
-      expect(regA.status).toBe(201);
+      // Removed email/password auth endpoints return 404
+      expect(
+        (
+          await request(app)
+            .post("/api/auth/register")
+            .send({ name: "Alice", email: emailA, password: "StrongPassword123" })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(app)
+            .post("/api/auth/login")
+            .send({ email: emailA, password: "StrongPassword123" })
+        ).status,
+      ).toBe(404);
+
+      // Sign in Alice via Google OAuth
+      const regA = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailA, "Postgres Alice") });
+      expect(regA.status).toBe(200);
+      expect(regA.body.user.authProvider).toBe("GOOGLE");
       const userAId = regA.body.user.id as string;
 
-      // Duplicate email registration rejected (409)
-      const dupReg = await request(app).post("/api/auth/register").send({
-        name: "Duplicate Alice",
-        email: emailA,
-        password: "StrongPassword123",
-      });
-      expect(dupReg.status).toBe(409);
-
-      // Login with wrong password fails; valid login succeeds
-      const badLogin = await request(app).post("/api/auth/login").send({
-        email: emailA,
-        password: "WrongPassword123",
-      });
-      expect(badLogin.status).toBe(401);
-
-      const goodLogin = await request(app).post("/api/auth/login").send({
-        email: emailA,
-        password: "StrongPassword123",
-      });
+      // Returning Google login returns existing user without duplicate creation
+      const goodLogin = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailA, "Postgres Alice") });
       expect(goodLogin.status).toBe(200);
+      expect(goodLogin.body.user.id).toBe(userAId);
       const cookieA = extractRefreshCookie(goodLogin.headers["set-cookie"]);
       expect(cookieA).toBeTruthy();
 
@@ -134,11 +149,10 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
         .set("Cookie", `applyflow_refresh_token=${rotatedCookie}`);
       expect(afterReuse.status).toBe(401);
 
-      // Fresh login -> single rotation -> logout revokes token
-      const login2 = await request(app).post("/api/auth/login").send({
-        email: emailA,
-        password: "StrongPassword123",
-      });
+      // Fresh Google login -> single rotation -> logout revokes token
+      const login2 = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailA, "Postgres Alice") });
       const cookie2 = extractRefreshCookie(login2.headers["set-cookie"]);
       const rotateOk = await request(app)
         .post("/api/auth/refresh")
@@ -172,19 +186,17 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
       expect(googleSecond.status).toBe(200);
       expect(googleSecond.body.user.id).toBe(googleOk.body.user.id);
 
-      // Must NOT silently link to existing password account (Alice)
-      const silentLink = await request(app)
+      // Conflicting Google sub for existing Google email rejected with 409
+      const conflictGoogle = await request(app)
         .post("/api/auth/google")
         .send({ idToken: "pg-collision-with-alice" });
-      expect(silentLink.status).toBe(409);
+      expect(conflictGoogle.status).toBe(409);
 
-      // Register Bob for isolation checks
-      const regB = await request(app).post("/api/auth/register").send({
-        name: "Postgres Bob",
-        email: emailB,
-        password: "StrongPassword123",
-      });
-      expect(regB.status).toBe(201);
+      // Authenticate Bob via Google OAuth for isolation checks
+      const regB = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailB, "Postgres Bob") });
+      expect(regB.status).toBe(200);
       const authB = { Authorization: `Bearer ${regB.body.accessToken as string}` };
 
       // Profile CRUD & unique constraint
@@ -264,14 +276,12 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
     it("Phase 4 integration: Jobs & Referrals CRUD, filters, pagination, status counts, duplicate priority, isolation", async () => {
       const app = makeApp();
 
-      const loginA = await request(app).post("/api/auth/login").send({
-        email: emailA,
-        password: "StrongPassword123",
-      });
-      const loginB = await request(app).post("/api/auth/login").send({
-        email: emailB,
-        password: "StrongPassword123",
-      });
+      const loginA = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailA, "Postgres Alice") });
+      const loginB = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailB, "Postgres Bob") });
       const authA = { Authorization: `Bearer ${loginA.body.accessToken as string}` };
       const authB = { Authorization: `Bearer ${loginB.body.accessToken as string}` };
 
@@ -424,10 +434,9 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
       await disconnectDatabase();
       const restartedApp = makeApp();
 
-      const loginA = await request(restartedApp).post("/api/auth/login").send({
-        email: emailA,
-        password: "StrongPassword123",
-      });
+      const loginA = await request(restartedApp)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailA, "Postgres Alice") });
       expect(loginA.status).toBe(200);
       const authA = { Authorization: `Bearer ${loginA.body.accessToken as string}` };
 
@@ -443,12 +452,10 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
 
       // Foreign key cascade delete test on User -> child tables
       const cascadeEmail = `pg-cascade-${runTag}@example.com`;
-      const regC = await request(restartedApp).post("/api/auth/register").send({
-        name: "Cascade User",
-        email: cascadeEmail,
-        password: "StrongPassword123",
-      });
-      expect(regC.status).toBe(201);
+      const regC = await request(restartedApp)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(cascadeEmail, "Cascade User") });
+      expect(regC.status).toBe(200);
       const cascadeUserId = regC.body.user.id as string;
       const authC = { Authorization: `Bearer ${regC.body.accessToken as string}` };
 
@@ -480,12 +487,10 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
 
       // Phase 5: GmailConnection encrypted storage & FK cascade in real PostgreSQL
       const gmailEmail = `pg-gmail-${runTag}@example.com`;
-      const regG = await request(restartedApp).post("/api/auth/register").send({
-        name: "Gmail Cascade User",
-        email: gmailEmail,
-        password: "StrongPassword123",
-      });
-      expect(regG.status).toBe(201);
+      const regG = await request(restartedApp)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(gmailEmail, "Gmail Cascade User") });
+      expect(regG.status).toBe(200);
       const gmailUserId = regG.body.user.id as string;
       await prisma.gmailConnection.create({
         data: {
@@ -525,31 +530,39 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
       expect(await prisma.gmailMessageLog.count({ where: { userId: gmailUserId } })).toBe(0);
     });
 
-    it("Stabilization regression (real PostgreSQL): safe 401 login, resume Projects vs Experience separation, deduplication, profile update persistence, and Gmail logs", async () => {
+    it("Stabilization regression (real PostgreSQL): Google-only auth, isolated guest sessions, resume Projects vs Experience separation, deduplication, and profile persistence", async () => {
       const app = makeApp();
       const stabEmail = `pg-stab-${runTag}@example.com`;
 
-      const reg = await request(app).post("/api/auth/register").send({
-        name: "Stab User",
-        email: stabEmail,
-        password: "StrongPassword123",
-      });
-      expect(reg.status).toBe(201);
+      // Guest Mode creates isolated PostgreSQL workspace and enforces permanent write restriction
+      const guestRes = await request(app).post("/api/auth/guest");
+      expect(guestRes.status).toBe(200);
+      expect(guestRes.body.user.isGuest).toBe(true);
+      const guestId = guestRes.body.user.id as string;
+      const guestAuth = { Authorization: `Bearer ${guestRes.body.accessToken as string}` };
+      expect((await request(app).get("/api/jobs").set(guestAuth)).body.jobs.length).toBeGreaterThanOrEqual(8);
+      expect(
+        (
+          await request(app).post("/api/jobs").set(guestAuth).send({
+            company: "Blocked",
+            role: "Role",
+            description: "Desc",
+          })
+        ).status,
+      ).toBe(403);
+      await prisma.user.delete({ where: { id: guestId } });
+
+      const reg = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(stabEmail, "Stab User") });
+      expect(reg.status).toBe(200);
       const auth = { Authorization: `Bearer ${reg.body.accessToken as string}` };
 
-      // Consistent 401 message for nonexistent email and wrong password
-      const badUnknown = await request(app).post("/api/auth/login").send({
-        email: `nonexistent-${runTag}@example.com`,
-        password: "StrongPassword123",
-      });
-      const badPass = await request(app).post("/api/auth/login").send({
-        email: stabEmail,
-        password: "WrongPassword123",
-      });
-      expect(badUnknown.status).toBe(401);
-      expect(badPass.status).toBe(401);
-      expect(badUnknown.body.error.message).toBe("Invalid email or password.");
-      expect(badPass.body.error.message).toBe("Invalid email or password.");
+      // Invalid Google token rejected safely with 401
+      const badGoogle = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: "forged-google-token-value" });
+      expect(badGoogle.status).toBe(401);
 
       // Upload resume with Collabb, AutoDesk, Tracker.io and VerveGen Tech Pvt Ltd
       const resumePdf = buildSampleResumePdf([
@@ -607,18 +620,14 @@ describe.skipIf(!hasDatabaseUrl || isRemoteNeon)(
       const userAEmail = `pg-repair-a-${runTag}@example.com`;
       const userBEmail = `pg-repair-b-${runTag}@example.com`;
 
-      const regA = await request(app).post("/api/auth/register").send({
-        name: "Repair User A",
-        email: userAEmail,
-        password: "StrongPassword123",
-      });
-      const regB = await request(app).post("/api/auth/register").send({
-        name: "Repair User B",
-        email: userBEmail,
-        password: "StrongPassword123",
-      });
-      expect(regA.status).toBe(201);
-      expect(regB.status).toBe(201);
+      const regA = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(userAEmail, "Repair User A") });
+      const regB = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(userBEmail, "Repair User B") });
+      expect(regA.status).toBe(200);
+      expect(regB.status).toBe(200);
       const userAId = regA.body.user.id as string;
       const userBId = regB.body.user.id as string;
       const authA = { Authorization: `Bearer ${regA.body.accessToken as string}` };
@@ -778,16 +787,12 @@ https://trackr-io.vercel.app/
       const emailResA = `pg-res-a-${runTag}@example.com`;
       const emailResB = `pg-res-b-${runTag}@example.com`;
 
-      const regA = await request(pgApp).post("/api/auth/register").send({
-        name: "Resume User A",
-        email: emailResA,
-        password: "StrongPassword123",
-      });
-      const regB = await request(pgApp).post("/api/auth/register").send({
-        name: "Resume User B",
-        email: emailResB,
-        password: "StrongPassword123",
-      });
+      const regA = await request(pgApp)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailResA, "Resume User A") });
+      const regB = await request(pgApp)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailResB, "Resume User B") });
       const userAId = regA.body.user.id as string;
       const userBId = regB.body.user.id as string;
       const authA = { Authorization: `Bearer ${regA.body.accessToken as string}` };
@@ -835,16 +840,12 @@ https://trackr-io.vercel.app/
       const emailLinkA = `pg-links-a-${runTag}@example.com`;
       const emailLinkB = `pg-links-b-${runTag}@example.com`;
 
-      const regA = await request(app).post("/api/auth/register").send({
-        name: "Link Alice",
-        email: emailLinkA,
-        password: "StrongPassword123",
-      });
-      const regB = await request(app).post("/api/auth/register").send({
-        name: "Link Bob",
-        email: emailLinkB,
-        password: "StrongPassword123",
-      });
+      const regA = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailLinkA, "Link Alice") });
+      const regB = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailLinkB, "Link Bob") });
       const userAId = regA.body.user.id as string;
       const userBId = regB.body.user.id as string;
       const authA = { Authorization: `Bearer ${regA.body.accessToken as string}` };
@@ -935,16 +936,12 @@ https://trackr-io.vercel.app/
       const slugOne = `pg-alice-${runTag.replace(/[^a-z0-9]/gi, "").toLowerCase()}`;
       const slugTwo = `pg-alice-new-${runTag.replace(/[^a-z0-9]/gi, "").toLowerCase()}`;
 
-      const regA = await request(app).post("/api/auth/register").send({
-        name: "Portfolio Alice",
-        email: emailPubA,
-        password: "StrongPassword123",
-      });
-      const regB = await request(app).post("/api/auth/register").send({
-        name: "Portfolio Bob",
-        email: emailPubB,
-        password: "StrongPassword123",
-      });
+      const regA = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailPubA, "Portfolio Alice") });
+      const regB = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: googleTokenFor(emailPubB, "Portfolio Bob") });
       const userAId = regA.body.user.id as string;
       const userBId = regB.body.user.id as string;
       const authA = { Authorization: `Bearer ${regA.body.accessToken as string}` };

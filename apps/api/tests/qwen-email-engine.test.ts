@@ -26,7 +26,7 @@ import {
   buildStartupColdEmailPrompt,
 } from "../src/modules/outreach/outreach.prompts.js";
 import type { TokenConfig } from "../src/utils/authCrypto.js";
-import { createInMemoryStores } from "./inMemoryRepositories.js";
+import { createInMemoryStores, createTestUserAuth } from "./inMemoryRepositories.js";
 
 const TOKEN_CONFIG: TokenConfig = {
   accessSecret: "qwen-test-access-secret-minimum-32-chars",
@@ -94,15 +94,11 @@ describe("Qwen3-14B Intelligent Email Writing Engine", () => {
     stores = createInMemoryStores();
   });
 
-  async function registerAndAuth(app: ReturnType<typeof createApp>, email: string, name: string) {
-    const res = await request(app).post("/api/auth/register").send({
-      name,
-      email,
-      password: "StrongPassword123",
-    });
+  async function registerAndAuth(_app: ReturnType<typeof createApp>, email: string, name: string) {
+    const res = await createTestUserAuth(stores, TOKEN_CONFIG, email, name);
     return {
-      userId: res.body.user.id as string,
-      auth: { Authorization: `Bearer ${res.body.accessToken as string}` },
+      userId: res.userId,
+      auth: res.auth,
     };
   }
 

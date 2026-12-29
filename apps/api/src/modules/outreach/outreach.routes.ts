@@ -1,6 +1,7 @@
 import { generateOutreachRequestSchema } from "@applyflow/shared";
 import { Router, type RequestHandler } from "express";
 import { createRateLimit } from "../../middleware/rateLimit.js";
+import { requirePermanentUser } from "../../middleware/requirePermanentUser.js";
 import { validateRequest } from "../../middleware/validate.js";
 import { createOutreachController } from "./outreach.controller.js";
 import type { OutreachService } from "./outreach.service.js";
@@ -21,6 +22,7 @@ export function createOutreachRouter(
   router.get("/providers", controller.providers);
   router.post(
     "/generate",
+    requirePermanentUser,
     outreachRateLimit,
     validateRequest({ body: generateOutreachRequestSchema }),
     controller.generate,

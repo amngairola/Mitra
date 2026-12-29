@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { Briefcase, Mail, Sparkles, Users, Globe2, ArrowRight, LayoutDashboard } from "lucide-react";
+import { signIn } from "next-auth/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -65,11 +66,13 @@ export default function GuestModePage() {
               <Sparkles className="h-3.5 w-3.5 text-primary" />
               {startingDemo ? "Opening…" : "Interactive Demo"}
             </Button>
-            <Button asChild size="sm">
-              <Link href="/register">
-                Create Free Account
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Link>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void signIn("google", { callbackUrl: "/auth/google/complete" })}
+            >
+              Continue with Google
+              <ArrowRight className="h-3.5 w-3.5" />
             </Button>
           </div>
         </div>

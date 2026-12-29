@@ -3,24 +3,36 @@ import type { AuthRepository, UserEntity } from "../../repositories/contracts.js
 import { AppError } from "../../utils/appError.js";
 import {
   getDefaultTokenConfig,
-  hashPassword,
+  getGuestSessionTtlMs,
   hashToken,
   signAccessToken,
   signRefreshToken,
-  verifyPassword,
   verifyRefreshToken,
   type TokenConfig,
 } from "../../utils/authCrypto.js";
 import type { GoogleTokenVerifier } from "../../utils/googleAuth.js";
 
-function toPublicUser(user: UserEntity, avatarUrl?: string | null): PublicUser {
+function getGuestExpiryDate(user: UserEntity, tokenConfig: TokenConfig): Date | null {
+  if (!user.isDemo) return null;
+  return new Date(user.createdAt.getTime() + getGuestSessionTtlMs(tokenConfig));
+}
+
+function toPublicUser(
+  user: UserEntity,
+  avatarUrl?: string | null,
+  tokenConfig: TokenConfig = getDefaultTokenConfig(),
+): PublicUser {
+  const isGuest = Boolean(user.isDemo);
+  const guestExpiry = getGuestExpiryDate(user, tokenConfig);
   return {
     id: user.id,
     name: user.name,
     email: user.email,
-    authProvider: user.authProvider,
+    authProvider: isGuest ? "GUEST" : user.authProvider,
     ...(avatarUrl !== undefined ? { avatarUrl } : {}),
-    isDemo: Boolean(user.isDemo),
+    isDemo: isGuest,
+    isGuest,
+    ...(isGuest && guestExpiry ? { guestExpiresAt: guestExpiry.toISOString() } : {}),
     planTier: planTierSchema.safeParse(user.planTier).success
       ? planTierSchema.parse(user.planTier)
       : "FREE",
@@ -46,12 +58,39 @@ export class AuthService {
     return this.issueSession(user, avatarUrl);
   }
 
+  private isGuestExpired(user: UserEntity): boolean {
+    const expiry = getGuestExpiryDate(user, this.tokenConfig);
+    return Boolean(expiry && expiry.getTime() <= Date.now());
+  }
+
   private async issueSession(
     user: UserEntity,
     avatarUrl?: string | null,
   ): Promise<AuthSessionResult> {
-    const accessToken = signAccessToken({ id: user.id, email: user.email }, this.tokenConfig);
-    const refresh = signRefreshToken(user.id, this.tokenConfig);
+    const isGuest = Boolean(user.isDemo);
+    const guestExpiry = getGuestExpiryDate(user, this.tokenConfig);
+    if (isGuest && guestExpiry && guestExpiry.getTime() <= Date.now()) {
+      throw new AppError(
+        401,
+        "GUEST_SESSION_EXPIRED",
+        "Your guest session has expired. Continue with Google or start a new guest session.",
+      );
+    }
+
+    const accessToken = signAccessToken(
+      {
+        id: user.id,
+        email: user.email,
+        isGuest,
+        ...(guestExpiry ? { guestExpiresAt: guestExpiry.getTime() } : {}),
+      },
+      this.tokenConfig,
+    );
+    const refresh = signRefreshToken(
+      user.id,
+      this.tokenConfig,
+      guestExpiry ?? undefined,
+    );
 
     await this.repo.storeRefreshToken({
       userId: user.id,
@@ -61,48 +100,13 @@ export class AuthService {
 
     return {
       response: {
-        user: toPublicUser(user, avatarUrl),
+        user: toPublicUser(user, avatarUrl, this.tokenConfig),
         accessToken,
         expiresIn: this.tokenConfig.accessExpiresIn,
       },
       refreshToken: refresh.token,
       refreshExpiresAt: refresh.expiresAt,
     };
-  }
-
-  async register(input: {
-    name: string;
-    email: string;
-    password: string;
-  }): Promise<AuthSessionResult> {
-    const existing = await this.repo.findUserByEmail(input.email);
-    if (existing) {
-      throw new AppError(409, "EMAIL_ALREADY_EXISTS", "An account with this email already exists");
-    }
-
-    const passwordHash = await hashPassword(input.password);
-    const user = await this.repo.createUser({
-      name: input.name,
-      email: input.email.toLowerCase(),
-      passwordHash,
-      authProvider: "EMAIL",
-    });
-
-    return this.issueSession(user);
-  }
-
-  async login(input: { email: string; password: string }): Promise<AuthSessionResult> {
-    const user = await this.repo.findUserByEmail(input.email);
-    if (!user || !user.passwordHash) {
-      throw new AppError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
-    }
-
-    const isValid = await verifyPassword(input.password, user.passwordHash);
-    if (!isValid) {
-      throw new AppError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
-    }
-
-    return this.issueSession(user);
   }
 
   async authenticateWithGoogle(idToken: string): Promise<AuthSessionResult> {
@@ -127,9 +131,16 @@ export class AuthService {
     const lookupMs = Math.round(performance.now() - lookupStart);
 
     let createMs = 0;
-    let outcome: "existing" | "created" = "existing";
+    let outcome: "existing" | "created" | "linked" = "existing";
 
     if (user) {
+      if (user.isDemo) {
+        throw new AppError(
+          409,
+          "GUEST_ACCOUNT_CONFLICT",
+          "Cannot link an isolated guest workspace to a permanent Google account.",
+        );
+      }
       if (user.googleId && user.googleId !== identity.googleId) {
         throw new AppError(
           409,
@@ -138,24 +149,46 @@ export class AuthService {
         );
       }
       if (!user.googleId) {
-        // Never silently link an existing password-based account to a Google identity.
-        throw new AppError(
-          409,
-          "ACCOUNT_EXISTS_WITH_PASSWORD",
-          "An account with this email already exists. Please sign in with your password instead.",
-        );
+        // Safe account linking: Google verified emailVerified === true for this exact email.
+        if (this.repo.linkGoogleAccount) {
+          user = await this.repo.linkGoogleAccount(user.id, identity.googleId);
+          outcome = "linked";
+        } else {
+          throw new AppError(
+            409,
+            "GOOGLE_ACCOUNT_MISMATCH",
+            "This email cannot be linked automatically.",
+          );
+        }
       }
     } else {
       const createStart = performance.now();
-      user = await this.repo.createUser({
-        name: identity.name,
-        email: identity.email,
-        passwordHash: null,
-        authProvider: "GOOGLE",
-        googleId: identity.googleId,
-      });
+      try {
+        user = await this.repo.createUser({
+          name: identity.name,
+          email: identity.email,
+          passwordHash: null,
+          authProvider: "GOOGLE",
+          googleId: identity.googleId,
+        });
+        outcome = "created";
+      } catch (error) {
+        // Guard against simultaneous first-time OAuth callback race for the same Google identity.
+        if (error instanceof AppError && error.statusCode === 409) {
+          const racedUser = this.repo.findUserByGoogleIdOrEmail
+            ? await this.repo.findUserByGoogleIdOrEmail(identity.googleId, identity.email)
+            : await this.repo.findUserByGoogleId(identity.googleId);
+          if (racedUser && !racedUser.isDemo && racedUser.googleId === identity.googleId) {
+            user = racedUser;
+            outcome = "existing";
+          } else {
+            throw error;
+          }
+        } else {
+          throw error;
+        }
+      }
       createMs = Math.round(performance.now() - createStart);
-      outcome = "created";
     }
 
     const sessionStart = performance.now();
@@ -183,9 +216,32 @@ export class AuthService {
       throw new AppError(401, "INVALID_REFRESH_TOKEN", "Associated user no longer exists");
     }
 
+    const isGuest = Boolean(user.isDemo);
+    const guestExpiry = getGuestExpiryDate(user, this.tokenConfig);
+    if (isGuest && this.isGuestExpired(user)) {
+      await this.repo.revokeAllUserRefreshTokens(user.id);
+      throw new AppError(
+        401,
+        "GUEST_SESSION_EXPIRED",
+        "Your guest session has expired. Continue with Google or start a new guest session.",
+      );
+    }
+
     const presentedHash = hashToken(rawRefreshToken);
-    const nextAccessToken = signAccessToken({ id: user.id, email: user.email }, this.tokenConfig);
-    const nextRefresh = signRefreshToken(user.id, this.tokenConfig);
+    const nextAccessToken = signAccessToken(
+      {
+        id: user.id,
+        email: user.email,
+        isGuest,
+        ...(guestExpiry ? { guestExpiresAt: guestExpiry.getTime() } : {}),
+      },
+      this.tokenConfig,
+    );
+    const nextRefresh = signRefreshToken(
+      user.id,
+      this.tokenConfig,
+      guestExpiry ?? undefined,
+    );
 
     const rotation = await this.repo.rotateRefreshToken({
       currentTokenHash: presentedHash,
@@ -207,12 +263,18 @@ export class AuthService {
     }
 
     if (rotation.status === "expired") {
-      throw new AppError(401, "REFRESH_TOKEN_EXPIRED", "Refresh token has expired");
+      throw new AppError(
+        401,
+        isGuest ? "GUEST_SESSION_EXPIRED" : "REFRESH_TOKEN_EXPIRED",
+        isGuest
+          ? "Your guest session has expired. Continue with Google or start a new guest session."
+          : "Refresh token has expired",
+      );
     }
 
     return {
       response: {
-        user: toPublicUser(user, avatarUrl),
+        user: toPublicUser(user, avatarUrl, this.tokenConfig),
         accessToken: nextAccessToken,
         expiresIn: this.tokenConfig.accessExpiresIn,
       },
@@ -232,6 +294,6 @@ export class AuthService {
     if (!user) {
       throw new AppError(404, "USER_NOT_FOUND", "Authenticated user was not found");
     }
-    return toPublicUser(user, avatarUrl);
+    return toPublicUser(user, avatarUrl, this.tokenConfig);
   }
 }

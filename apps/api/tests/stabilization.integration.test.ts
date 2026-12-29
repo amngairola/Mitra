@@ -14,7 +14,7 @@ import type { TokenConfig } from "../src/utils/authCrypto.js";
 import type { GoogleTokenVerifier } from "../src/utils/googleAuth.js";
 import { parseResumeText } from "../src/utils/resumeParser.js";
 import { buildSampleResumePdf } from "./pdfFixture.js";
-import { createInMemoryStores } from "./inMemoryRepositories.js";
+import { createInMemoryStores, createTestUserAuth } from "./inMemoryRepositories.js";
 
 const TOKEN_CONFIG: TokenConfig = {
   accessSecret: "stabilization-access-secret-minimum-32-chars",
@@ -110,49 +110,31 @@ describe("ApplyFlow Stabilization Suite", () => {
     });
   });
 
-  describe("1. Email/password login errors & safe backend failures", () => {
-    it("returns 400 validation errors with field details for invalid email format or missing fields", async () => {
-      const badEmail = await request(app).post("/api/auth/login").send({
-        email: "not-an-email",
+  describe("1. Google-only auth, legacy linking, and safe backend failures", () => {
+    it("removes email/password login and register endpoints cleanly (404)", async () => {
+      const loginRes = await request(app).post("/api/auth/login").send({
+        email: "user@example.com",
         password: "Password123",
       });
-      expect(badEmail.status).toBe(400);
-      expect(badEmail.body.error.code).toBe("VALIDATION_ERROR");
-      expect(badEmail.body.error.details).toEqual([
-        { field: "email", message: "Enter a valid email address" },
-      ]);
-
-      const missingPassword = await request(app).post("/api/auth/login").send({
-        email: "user@example.com",
-        password: "",
-      });
-      expect(missingPassword.status).toBe(400);
-      expect(missingPassword.body.error.code).toBe("VALIDATION_ERROR");
-      expect(missingPassword.body.error.details[0]?.field).toBe("password");
-    });
-
-    it("returns identical 401 'Invalid email or password.' for nonexistent email and wrong password", async () => {
-      await request(app).post("/api/auth/register").send({
+      const regRes = await request(app).post("/api/auth/register").send({
         name: "Test User",
         email: "user@example.com",
-        password: "StrongPassword123",
+        password: "Password123",
       });
+      expect(loginRes.status).toBe(404);
+      expect(regRes.status).toBe(404);
+    });
 
-      const nonexistent = await request(app).post("/api/auth/login").send({
-        email: "nobody@example.com",
-        password: "StrongPassword123",
-      });
-      const wrongPassword = await request(app).post("/api/auth/login").send({
-        email: "user@example.com",
-        password: "WrongPassword123",
-      });
+    it("rejects empty or invalid Google ID token payloads safely", async () => {
+      const missingToken = await request(app).post("/api/auth/google").send({});
+      expect(missingToken.status).toBe(400);
+      expect(missingToken.body.error.code).toBe("VALIDATION_ERROR");
 
-      expect(nonexistent.status).toBe(401);
-      expect(wrongPassword.status).toBe(401);
-      expect(nonexistent.body.error.code).toBe("INVALID_CREDENTIALS");
-      expect(wrongPassword.body.error.code).toBe("INVALID_CREDENTIALS");
-      expect(nonexistent.body.error.message).toBe("Invalid email or password.");
-      expect(wrongPassword.body.error.message).toBe("Invalid email or password.");
+      const badToken = await request(app)
+        .post("/api/auth/google")
+        .send({ idToken: "forged-google-token-value" });
+      expect(badToken.status).toBe(401);
+      expect(badToken.body.error.code).toBe("INVALID_GOOGLE_TOKEN");
     });
 
     it("never exposes Prisma/SQL/stack traces when database is unavailable or throws unexpectedly", async () => {
@@ -161,19 +143,19 @@ describe("ApplyFlow Stabilization Suite", () => {
         const dbDownApp = createApp({
           authRepository: {
             ...stores.authRepository,
-            async findUserByEmail() {
+            async findUserByGoogleIdOrEmail() {
               throw new Prisma.PrismaClientInitializationError(
                 "Can't reach database server at `db.secret-host.internal:5432`",
                 "6.19.3",
               );
             },
           },
+          googleTokenVerifier: googleVerifier,
           tokenConfig: TOKEN_CONFIG,
         });
 
-        const dbDownRes = await request(dbDownApp).post("/api/auth/login").send({
-          email: "user@example.com",
-          password: "StrongPassword123",
+        const dbDownRes = await request(dbDownApp).post("/api/auth/google").send({
+          idToken: "valid-new-google",
         });
         expect(dbDownRes.status).toBe(503);
         expect(dbDownRes.body.error.code).toBe("SERVICE_UNAVAILABLE");
@@ -183,16 +165,16 @@ describe("ApplyFlow Stabilization Suite", () => {
         const crashApp = createApp({
           authRepository: {
             ...stores.authRepository,
-            async findUserByEmail() {
+            async findUserByGoogleIdOrEmail() {
               throw new Error("SELECT * FROM users WHERE secret_internal_sql_error");
             },
           },
+          googleTokenVerifier: googleVerifier,
           tokenConfig: TOKEN_CONFIG,
         });
 
-        const crashRes = await request(crashApp).post("/api/auth/login").send({
-          email: "user@example.com",
-          password: "StrongPassword123",
+        const crashRes = await request(crashApp).post("/api/auth/google").send({
+          idToken: "valid-new-google",
         });
         expect(crashRes.status).toBe(500);
         expect(crashRes.body.error.code).toBe("INTERNAL_SERVER_ERROR");
@@ -214,7 +196,7 @@ describe("ApplyFlow Stabilization Suite", () => {
     });
   });
 
-  describe("2. Google Sign-In timing logs, single lookup, and conflict protection", () => {
+  describe("2. Google Sign-In timing logs, single lookup, and safe account linking", () => {
     it("logs step timing without exposing tokens, emails, or credentials", async () => {
       const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
       try {
@@ -250,24 +232,27 @@ describe("ApplyFlow Stabilization Suite", () => {
       }
     });
 
-    it("rejects failed Google token verification and preserves password-account conflict protection", async () => {
+    it("rejects failed Google token verification and safely links legacy unlinked accounts on verified email match", async () => {
       const badToken = await request(app)
         .post("/api/auth/google")
         .send({ idToken: "forged-google-token" });
       expect(badToken.status).toBe(401);
       expect(badToken.body.error.code).toBe("INVALID_GOOGLE_TOKEN");
 
-      await request(app).post("/api/auth/register").send({
+      const legacyUser = await stores.authRepository.createUser({
         name: "Password User",
         email: "password.user@example.com",
-        password: "StrongPassword123",
+        passwordHash: "legacy-hash",
+        authProvider: "EMAIL",
       });
 
-      const conflict = await request(app)
+      const linked = await request(app)
         .post("/api/auth/google")
         .send({ idToken: "valid-existing-password-email" });
-      expect(conflict.status).toBe(409);
-      expect(conflict.body.error.code).toBe("ACCOUNT_EXISTS_WITH_PASSWORD");
+      expect(linked.status).toBe(200);
+      expect(linked.body.user.id).toBe(legacyUser.id);
+      expect(linked.body.user.authProvider).toBe("GOOGLE");
+      expect(stores.users.find((u) => u.id === legacyUser.id)?.googleId).toBe("sub-collision-1");
     });
   });
 
@@ -326,12 +311,8 @@ describe("ApplyFlow Stabilization Suite", () => {
     });
 
     it("exposes safe non-secret Gmail redirect URI diagnostics on GET /api/gmail/status", async () => {
-      const reg = await request(app).post("/api/auth/register").send({
-        name: "Diag User",
-        email: "diag@example.com",
-        password: "StrongPassword123",
-      });
-      const auth = { Authorization: `Bearer ${reg.body.accessToken as string}` };
+      const reg = await createTestUserAuth(stores, TOKEN_CONFIG, "diag@example.com", "Diag User");
+      const auth = reg.auth;
 
       const statusRes = await request(app).get("/api/gmail/status").set(auth);
       expect(statusRes.status).toBe(200);
@@ -379,12 +360,8 @@ describe("ApplyFlow Stabilization Suite", () => {
     });
 
     it("returns persisted Gmail draft/send logs from GET /api/gmail/logs", async () => {
-      const reg = await request(app).post("/api/auth/register").send({
-        name: "Gmail Logger",
-        email: "logger@example.com",
-        password: "StrongPassword123",
-      });
-      const auth = { Authorization: `Bearer ${reg.body.accessToken as string}` };
+      const reg = await createTestUserAuth(stores, TOKEN_CONFIG, "logger@example.com", "Gmail Logger");
+      const auth = reg.auth;
 
       const emptyLogs = await request(app).get("/api/gmail/logs").set(auth);
       expect(emptyLogs.status).toBe(200);
@@ -484,12 +461,8 @@ GitHub | Live Demo
     });
 
     it("prevents duplicate projects and experiences when uploading the same resume twice", async () => {
-      const reg = await request(app).post("/api/auth/register").send({
-        name: "Resume User",
-        email: "resume.dedup@example.com",
-        password: "StrongPassword123",
-      });
-      const auth = { Authorization: `Bearer ${reg.body.accessToken as string}` };
+      const reg = await createTestUserAuth(stores, TOKEN_CONFIG, "resume.dedup@example.com", "Resume User");
+      const auth = reg.auth;
 
       const pdfBuffer = buildSampleResumePdf([
         "Aman Sharma",

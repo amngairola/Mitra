@@ -18,6 +18,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { ConfirmDeleteDialog } from "@/components/shared/confirm-delete-dialog";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
@@ -73,6 +74,7 @@ export function ReferralsView() {
   });
 
   const deleteReferral = useDeleteReferral();
+  const { guardGuestAction } = useGuestGuard();
 
   const contacts = referralsQuery.data?.referrals ?? [];
   const companies = referralsQuery.data?.companies ?? [];
@@ -98,6 +100,7 @@ export function ReferralsView() {
 
   const handleConfirmDelete = () => {
     if (!contactToDelete) return;
+    if (guardGuestAction("Deleting referral contacts")) return;
     deleteReferral.mutate(contactToDelete.id, {
       onSuccess: () => {
         toast.success("Referral contact deleted.");
@@ -114,7 +117,12 @@ export function ReferralsView() {
         title="Referrals"
         description="Store and organize your personal referral contacts by company from manual entry, pasted text, or screenshots."
         actions={
-          <Button onClick={() => setDialogOpen(true)}>
+          <Button
+            onClick={() => {
+              if (guardGuestAction("Saving referral contacts")) return;
+              setDialogOpen(true);
+            }}
+          >
             <Plus className="h-4 w-4" />
             Add Referral Contact
           </Button>

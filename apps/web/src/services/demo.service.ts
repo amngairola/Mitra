@@ -7,7 +7,7 @@ export const demoService = {
   },
 
   loginAsDemo(): Promise<AuthResponse> {
-    return apiClient.post<AuthResponse>("/api/demo/login", undefined, { skipAuth: true });
+    return apiClient.post<AuthResponse>("/api/auth/guest", undefined, { skipAuth: true });
   },
 
   reset(): Promise<{ message: string }> {

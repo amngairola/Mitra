@@ -29,6 +29,7 @@ import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { ContactDiscoveryPanel } from "@/components/features/emails/contact-discovery-panel";
 import {
   EmailProviderBadge,
@@ -97,6 +98,7 @@ const PURPOSE_OPTIONS: ReadonlyArray<{ value: OutreachPurpose; label: string }> 
 export function EmailComposerView() {
   const searchParams = useSearchParams();
   const jobIdFromQuery = searchParams.get("jobId");
+  const { isGuest, guardGuestAction } = useGuestGuard();
 
   const jobsQuery = useJobs({ limit: 100 });
   const profileQuery = useProfile();
@@ -143,6 +145,7 @@ export function EmailComposerView() {
   const [searchedCompanyLabel, setSearchedCompanyLabel] = useState("");
 
   const restoredDraftRef = useRef(false);
+  const seededGuestSampleRef = useRef(false);
   const manualRecipientEmailRef = useRef(false);
   const manualRecipientNameRef = useRef(false);
   const lastSyncedJobIdRef = useRef<string | null>(null);
@@ -171,6 +174,40 @@ export function EmailComposerView() {
   const currentRecipient = watch("recipientEmail");
   const currentBody = watch("body");
   const currentSubject = watch("subject");
+
+  useEffect(() => {
+    if (!isGuest || seededGuestSampleRef.current || hasRestoredDraft || alternatives.length > 0) {
+      return;
+    }
+    seededGuestSampleRef.current = true;
+    const sampleAlts: OutreachAlternativeDTO[] = [
+      {
+        id: "guest-sample-1",
+        style: "project_focused",
+        label: "Balanced & Direct (Sample)",
+        subject: "Full-Stack Product Engineer — real-time sync & React experience",
+        body: "Hi Priya,\n\nI saw the Full-Stack Product Engineer opening at Linear Labs and wanted to share my background.\n\nMost recently, I built SyncBoard, a real-time collaborative workspace in Next.js, Socket.IO, and PostgreSQL, and interned at CloudForge Systems where I cut API P95 latency by 42%.\n\nIf it looks like a fit, I would be grateful for a referral or quick chat on the team's roadmap.\n\nBest regards,\nAlex Rivera",
+        wordCount: 68,
+      },
+      {
+        id: "guest-sample-2",
+        style: "concise",
+        label: "Concise (Sample)",
+        subject: "Quick note on Full-Stack Product Engineer at Linear Labs",
+        body: "Hi Priya,\n\nGreat meeting you at the TypeScript meetup! I'm applying for Linear Labs' Full-Stack Product Engineer role.\n\nWith SyncBoard (Next.js + WebSockets) and backend latency optimization work at CloudForge Systems, I'd love to contribute to your product engineering team. Would you be open to referring me?\n\nThanks,\nAlex Rivera",
+        wordCount: 53,
+      },
+    ];
+    setCompanyOverride("Linear Labs");
+    setRoleOverride("Full-Stack Product Engineer");
+    setRecipientName("Priya Nair");
+    setValue("recipientEmail", "priya.nair@example.com", { shouldValidate: false });
+    setAlternatives(sampleAlts);
+    setSelectedAltId(sampleAlts[0]!.id);
+    setValue("subject", sampleAlts[0]!.subject ?? "", { shouldValidate: false });
+    setValue("body", sampleAlts[0]!.body, { shouldValidate: false });
+    setComposerState("generated");
+  }, [isGuest, hasRestoredDraft, alternatives.length, setValue]);
 
   useEffect(() => {
     if (restoredDraftRef.current || typeof window === "undefined") return;
@@ -289,6 +326,7 @@ export function EmailComposerView() {
     action: OutreachAction,
     options?: { parallelReferralDiscovery?: boolean },
   ) => {
+    if (guardGuestAction("Generating personalized AI outreach")) return;
     const targetCompany = (companyOverride.trim() || selectedJob?.company || "").trim();
     const targetRole = (roleOverride.trim() || selectedJob?.role || "").trim();
     const isRefinement = action !== "generate";

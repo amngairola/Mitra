@@ -5,7 +5,7 @@ import { extractOfficialDomain } from "../src/modules/contacts/contacts.service.
 import type { GmailOAuthAdapter, GmailOAuthConfig } from "../src/modules/gmail/gmail.service.js";
 import type { TokenConfig } from "../src/utils/authCrypto.js";
 import type { PublicUrlFetcher } from "../src/utils/urlSafety.js";
-import { createInMemoryStores } from "./inMemoryRepositories.js";
+import { createInMemoryStores, createTestUserAuth } from "./inMemoryRepositories.js";
 
 const TOKEN_CONFIG: TokenConfig = {
   accessSecret: "mitraa-upgrade-test-access-secret-32c",
@@ -62,16 +62,11 @@ describe("Mitraa Production SaaS Upgrade", () => {
     stores = createInMemoryStores();
   });
 
-  async function registerAndAuth(app: ReturnType<typeof createApp>, email: string, name: string) {
-    const res = await request(app).post("/api/auth/register").send({
-      name,
-      email,
-      password: "StrongPassword123",
-    });
-    expect(res.status).toBe(201);
+  async function registerAndAuth(_app: ReturnType<typeof createApp>, email: string, name: string) {
+    const res = await createTestUserAuth(stores, TOKEN_CONFIG, email, name);
     return {
-      userId: res.body.user.id as string,
-      auth: { Authorization: `Bearer ${res.body.accessToken as string}` },
+      userId: res.userId,
+      auth: res.auth,
     };
   }
 
@@ -332,7 +327,7 @@ describe("Mitraa Production SaaS Upgrade", () => {
     expect(withdrawn.body.job.status).toBe("WITHDRAWN");
   });
 
-  it("isolates guest demo mode, restricts Gmail for demo users, and limits reset strictly to demo account", async () => {
+  it("isolates guest demo mode per session, gates permanent mutations, and restricts reset strictly to guest workspaces", async () => {
     const app = createApp({
       authRepository: stores.authRepository,
       profileRepository: stores.profileRepository,
@@ -357,24 +352,29 @@ describe("Mitraa Production SaaS Upgrade", () => {
     const guestRes = await request(app).get("/api/demo/guest");
     expect(guestRes.status).toBe(200);
     expect(guestRes.body.isDemo).toBe(true);
+    expect(guestRes.body.jobs.length).toBeGreaterThanOrEqual(8);
     expect(JSON.stringify(guestRes.body)).not.toContain("Private Real Corp");
     expect(JSON.stringify(guestRes.body)).not.toContain("real@example.com");
 
     // Normal user cannot call /api/demo/reset
     expect((await request(app).post("/api/demo/reset").set(realUser.auth)).status).toBe(403);
 
-    // Demo login creates isolated demo session
-    const demoLogin = await request(app).post("/api/demo/login");
-    expect(demoLogin.status).toBe(200);
-    expect(demoLogin.body.user.isDemo).toBe(true);
-    const demoAuth = { Authorization: `Bearer ${demoLogin.body.accessToken as string}` };
+    // Guest login creates unique isolated guest sessions
+    const demoLogin1 = await request(app).post("/api/auth/guest");
+    const demoLogin2 = await request(app).post("/api/demo/login");
+    expect(demoLogin1.status).toBe(200);
+    expect(demoLogin2.status).toBe(200);
+    expect(demoLogin1.body.user.isDemo).toBe(true);
+    expect(demoLogin1.body.user.isGuest).toBe(true);
+    expect(demoLogin1.body.user.id).not.toBe(demoLogin2.body.user.id);
+    const demoAuth = { Authorization: `Bearer ${demoLogin1.body.accessToken as string}` };
 
     const demoJobs = await request(app).get("/api/jobs").set(demoAuth);
     expect(demoJobs.status).toBe(200);
     expect(JSON.stringify(demoJobs.body)).not.toContain("Private Real Corp");
-    expect(demoJobs.body.jobs.length).toBeGreaterThanOrEqual(4);
+    expect(demoJobs.body.jobs.length).toBeGreaterThanOrEqual(8);
 
-    // Demo account CANNOT connect Gmail, draft, or send real emails
+    // Guest account CANNOT connect Gmail, draft/send real emails, or persist permanent records
     expect((await request(app).get("/api/gmail/connect").set(demoAuth)).status).toBe(403);
     expect(
       (
@@ -387,21 +387,18 @@ describe("Mitraa Production SaaS Upgrade", () => {
     ).toBe(403);
     expect(
       (
-        await request(app).post("/api/gmail/send").set(demoAuth).send({
-          to: "x@example.com",
-          subject: "S",
-          body: "B",
-          idempotencyKey: "demo-send-blocked-1",
+        await request(app).post("/api/jobs").set(demoAuth).send({
+          company: "Should Not Persist",
+          role: "Role",
+          description: "Guest writes require permanent Google account",
         })
       ).status,
     ).toBe(403);
 
     // Demo reset restores sample data without touching real user
-    const firstDemoJobId = demoJobs.body.jobs[0].id as string;
-    await request(app).delete(`/api/jobs/${firstDemoJobId}`).set(demoAuth);
     expect((await request(app).post("/api/demo/reset").set(demoAuth)).status).toBe(200);
     expect((await request(app).get("/api/jobs").set(demoAuth)).body.jobs.length).toBeGreaterThanOrEqual(
-      4,
+      8,
     );
     expect((await request(app).get("/api/jobs").set(realUser.auth)).body.jobs).toHaveLength(1);
   });

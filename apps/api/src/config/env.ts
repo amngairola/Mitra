@@ -33,6 +33,13 @@ const envSchema = z.object({
     .string()
     .regex(/^\d+[smhd]$/i, "JWT_REFRESH_EXPIRES_IN must match <number><s|m|h|d>")
     .default("7d"),
+  GUEST_SESSION_TTL: z.preprocess(
+    optionalBlankToUndefined,
+    z
+      .string()
+      .regex(/^\d+[smhd]$/i, "GUEST_SESSION_TTL must match <number><s|m|h|d>")
+      .default("24h"),
+  ),
   REFRESH_COOKIE_NAME: z.string().min(1).default("applyflow_refresh_token"),
   COOKIE_SAME_SITE: z.enum(["strict", "lax", "none"]).default("lax"),
   COOKIE_SECURE: z

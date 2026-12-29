@@ -60,8 +60,9 @@ export function SettingsView() {
     }
   }, [searchParams, router, queryClient]);
 
+  const isGuest = Boolean(user?.isGuest || user?.isDemo);
   const accountName = user?.name ?? "Mitraa User";
-  const accountEmail = user?.email ?? "";
+  const accountEmail = isGuest ? "Temporary isolated guest workspace" : (user?.email ?? "");
   const isGoogleUser = user?.authProvider === "GOOGLE";
 
   const handleLogout = async () => {
@@ -117,8 +118,8 @@ export function SettingsView() {
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-base font-semibold text-foreground">{accountName}</p>
-                <Badge variant="default">
-                  {isGoogleUser ? "Google Sign-In" : "Email Account"}
+                <Badge variant={isGuest ? "warning" : "default"}>
+                  {isGuest ? "Guest Demo" : isGoogleUser ? "Google Sign-In" : "Account"}
                 </Badge>
               </div>
               <p className="text-sm text-muted-foreground">{accountEmail}</p>
@@ -128,7 +129,7 @@ export function SettingsView() {
             </div>
           </div>
           <Button variant="outline" size="sm" onClick={() => router.push("/profile")}>
-            Edit Career Profile
+            {isGuest ? "View Career Profile" : "Edit Career Profile"}
           </Button>
         </CardContent>
       </Card>
@@ -176,15 +177,19 @@ export function SettingsView() {
                   Identity authentication is kept strictly separate from your mailbox.
                 </CardDescription>
               </div>
-              <Badge variant={isGoogleUser ? "success" : "secondary"}>
-                {isGoogleUser ? "Signed in with Google" : "Email / Password"}
+              <Badge variant={isGoogleUser ? "success" : isGuest ? "warning" : "secondary"}>
+                {isGuest
+                  ? "Guest Session"
+                  : isGoogleUser
+                    ? "Signed in with Google"
+                    : "Verified Account"}
               </Badge>
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="rounded-lg border border-border bg-[#111114] p-4 space-y-1.5 text-xs">
               <p className="text-muted-foreground">
-                Sign-in email:{" "}
+                {isGuest ? "Workspace status:" : "Sign-in email:"}{" "}
                 <span className="text-zinc-200 font-medium">{accountEmail}</span>
               </p>
               <p className="text-muted-foreground">

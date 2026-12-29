@@ -21,6 +21,7 @@ import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { ConfirmDeleteDialog } from "@/components/shared/confirm-delete-dialog";
 import { ErrorState } from "@/components/shared/error-state";
 import { FormFieldError } from "@/components/shared/form-field-error";
@@ -74,6 +75,7 @@ export function ReferralDetailView({ referralId }: { referralId: string }) {
   const [duplicateConflict, setDuplicateConflict] = useState<
     DuplicateReferralConflictPayload["error"] | null
   >(null);
+  const { guardGuestAction } = useGuestGuard();
 
   const {
     register,
@@ -161,6 +163,7 @@ export function ReferralDetailView({ referralId }: { referralId: string }) {
             variant="outline"
             size="sm"
             onClick={() => {
+              if (!isEditing && guardGuestAction("Editing referral contacts")) return;
               setIsEditing((v) => !v);
               setDuplicateConflict(null);
             }}
@@ -168,7 +171,14 @@ export function ReferralDetailView({ referralId }: { referralId: string }) {
             {isEditing ? <X className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
             {isEditing ? "Cancel Edit" : "Edit"}
           </Button>
-          <Button variant="destructive" size="sm" onClick={() => setConfirmDeleteOpen(true)}>
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={() => {
+              if (guardGuestAction("Deleting referral contacts")) return;
+              setConfirmDeleteOpen(true);
+            }}
+          >
             <Trash2 className="h-3.5 w-3.5" />
             Delete
           </Button>

@@ -1,5 +1,8 @@
 import { JOB_STATUS_VALUES, type JobStatus } from "@applyflow/shared";
 import crypto from "node:crypto";
+import { AppError } from "../src/utils/appError.js";
+import { signAccessToken, type TokenConfig } from "../src/utils/authCrypto.js";
+import type { GoogleTokenVerifier, VerifiedGoogleIdentity } from "../src/utils/googleAuth.js";
 import type {
   AuthRepository,
   ComposioConnectionEntity,
@@ -28,7 +31,57 @@ import type {
   UserEntity,
   UserProfileEntity,
 } from "../src/repositories/contracts.js";
-import { AppError } from "../src/utils/appError.js";
+
+export function makeTestGoogleIdToken(email: string, name = "Test User", googleId?: string): string {
+  const normalized = email.trim().toLowerCase();
+  const sub = googleId ?? `google-sub-${normalized}`;
+  return `test-google|${sub}|${normalized}|${name}`;
+}
+
+export async function createTestUserAuth(
+  stores: ReturnType<typeof createInMemoryStores>,
+  tokenConfig: TokenConfig,
+  email: string,
+  name = "Test User",
+) {
+  const normalized = email.trim().toLowerCase();
+  const user = await stores.authRepository.createUser({
+    name,
+    email: normalized,
+    passwordHash: null,
+    authProvider: "GOOGLE",
+    googleId: `google-sub-${normalized}`,
+  });
+  const accessToken = signAccessToken({ id: user.id, email: user.email }, tokenConfig);
+  return {
+    userId: user.id,
+    user,
+    accessToken,
+    auth: { Authorization: `Bearer ${accessToken}` },
+  };
+}
+
+export function createTestGoogleVerifier(
+  overrides: Record<string, VerifiedGoogleIdentity> = {},
+): GoogleTokenVerifier {
+  return async (idToken: string) => {
+    if (overrides[idToken]) {
+      return overrides[idToken]!;
+    }
+    if (idToken.startsWith("test-google|")) {
+      const [, googleId, email, name] = idToken.split("|");
+      if (googleId && email) {
+        return {
+          googleId,
+          email: email.toLowerCase(),
+          name: name || "Test User",
+          emailVerified: true,
+        };
+      }
+    }
+    throw new AppError(401, "INVALID_GOOGLE_TOKEN", "Google ID token verification failed");
+  };
+}
 
 function id(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
@@ -161,6 +214,37 @@ export function createInMemoryStores() {
           token.revokedAt = new Date();
         }
       }
+    },
+    async linkGoogleAccount(userId, googleId) {
+      const user = users.find((u) => u.id === userId);
+      if (!user) {
+        throw new AppError(404, "USER_NOT_FOUND", "User not found");
+      }
+      if (users.some((u) => u.id !== userId && u.googleId === googleId)) {
+        throw new AppError(409, "CONFLICT", "This Google account is already linked to another user");
+      }
+      user.googleId = googleId;
+      user.authProvider = "GOOGLE";
+      user.passwordHash = null;
+      user.updatedAt = new Date();
+      return user;
+    },
+    async cleanupExpiredGuests(cutoffDate) {
+      let removed = 0;
+      for (let i = users.length - 1; i >= 0; i -= 1) {
+        const u = users[i];
+        if (
+          u &&
+          u.isDemo &&
+          u.email.startsWith("guest_") &&
+          u.email.endsWith("@guest.mitraa.local") &&
+          u.createdAt.getTime() < cutoffDate.getTime()
+        ) {
+          users.splice(i, 1);
+          removed += 1;
+        }
+      }
+      return removed;
     },
   };
 

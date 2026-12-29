@@ -56,23 +56,26 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
 
   beforeAll(async () => {
     stubServer = await startStubServer((req, _body, res) => {
-      if (req.url === "/api/auth/login") {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({
-            error: { code: "INVALID_CREDENTIALS", message: "Invalid email or password." },
-          }),
-        );
-        return;
-      }
-
-      if (req.url === "/api/auth/refresh") {
+      if (req.url === "/api/auth/guest") {
         res.writeHead(200, {
           "Content-Type": "application/json",
           "Set-Cookie":
-            "applyflow_refresh_token=new-rt; Path=/api/auth; HttpOnly; SameSite=Lax",
+            "applyflow_refresh_token=guest-rt; Path=/api/auth; HttpOnly; SameSite=Lax",
         });
-        res.end(JSON.stringify({ accessToken: "new-at" }));
+        res.end(
+          JSON.stringify({
+            user: {
+              id: "guest-1",
+              name: "Alex Rivera (Guest)",
+              email: "guest_1@guest.mitraa.local",
+              authProvider: "GUEST",
+              isGuest: true,
+              isDemo: true,
+            },
+            accessToken: "guest-at",
+            expiresIn: "15m",
+          }),
+        );
         return;
       }
 
@@ -99,6 +102,26 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
         return;
       }
 
+      if (req.url === "/api/auth/refresh") {
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Set-Cookie":
+            "applyflow_refresh_token=new-rt; Path=/api/auth; HttpOnly; SameSite=Lax",
+        });
+        res.end(JSON.stringify({ accessToken: "new-at" }));
+        return;
+      }
+
+      if (req.url === "/api/auth/invalid-google") {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: { code: "INVALID_GOOGLE_TOKEN", message: "Google ID token verification failed" },
+          }),
+        );
+        return;
+      }
+
       if (req.url === "/api/upstream-html-500") {
         res.writeHead(500, { "Content-Type": "text/html" });
         res.end("<html><body>Internal Proxy Crash Stack Trace</body></html>");
@@ -117,15 +140,26 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
   });
 
   it("BFF forwards 401 auth errors cleanly and rewrites refresh cookie path without turning errors into 500", async () => {
-    const loginReq = new NextRequest("http://localhost:3000/backend/auth/login", {
+    const invalidGoogleReq = new NextRequest("http://localhost:3000/backend/auth/invalid-google", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: "missing@example.com", password: "bad" }),
+      body: JSON.stringify({ idToken: "bad" }),
     });
-    const loginRes = await bffPost(loginReq, { params: Promise.resolve({ path: ["auth", "login"] }) });
-    expect(loginRes.status).toBe(401);
-    const loginJson = await loginRes.json();
-    expect(loginJson.error.message).toBe("Invalid email or password.");
+    const invalidGoogleRes = await bffPost(invalidGoogleReq, {
+      params: Promise.resolve({ path: ["auth", "invalid-google"] }),
+    });
+    expect(invalidGoogleRes.status).toBe(401);
+    const invalidJson = await invalidGoogleRes.json();
+    expect(invalidJson.error.code).toBe("INVALID_GOOGLE_TOKEN");
+
+    const guestReq = new NextRequest("http://localhost:3000/backend/auth/guest", {
+      method: "POST",
+    });
+    const guestRes = await bffPost(guestReq, {
+      params: Promise.resolve({ path: ["auth", "guest"] }),
+    });
+    expect(guestRes.status).toBe(200);
+    expect(guestRes.headers.get("set-cookie") ?? "").toContain("Path=/backend/auth");
 
     const refreshReq = new NextRequest("http://localhost:3000/backend/auth/refresh", {
       method: "POST",
@@ -520,13 +554,13 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
     expect(settingsSrc).toContain("No OAuth required");
 
     const loginSrc = read("../src/components/features/auth/login-form.tsx");
-    const registerSrc = read("../src/components/features/auth/register-form.tsx");
-    for (const src of [loginSrc, registerSrc]) {
-      expect(src).not.toContain("AUTH_SECRET");
-      expect(src).not.toContain("AUTH_GOOGLE_ID");
-      expect(src).not.toContain("AUTH_GOOGLE_SECRET");
-      expect(src).not.toContain("missingGoogleEnvVars");
-    }
+    expect(loginSrc).not.toContain("AUTH_SECRET");
+    expect(loginSrc).not.toContain("AUTH_GOOGLE_ID");
+    expect(loginSrc).not.toContain("AUTH_GOOGLE_SECRET");
+    expect(loginSrc).not.toContain("missingGoogleEnvVars");
+    expect(loginSrc).not.toContain('type="password"');
+    expect(loginSrc).toContain("Continue with Google");
+    expect(loginSrc).toContain("Continue as Guest");
     expect(loginSrc).toContain("AccessDenied");
     expect(loginSrc).toContain("approved test user");
 

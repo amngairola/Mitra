@@ -24,6 +24,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import {
   EmailProviderBadge,
   mapOutreachToneToTemplateTone,
@@ -85,6 +86,7 @@ function countWords(text: string): number {
 
 export function OutreachWorkspace() {
   const searchParams = useSearchParams();
+  const { guardGuestAction } = useGuestGuard();
   const referralsQuery = useReferrals();
   const jobsQuery = useJobs();
   const profileQuery = useProfile();
@@ -204,6 +206,7 @@ export function OutreachWorkspace() {
     channel: "email" | "linkedin",
     action: OutreachAction,
   ) => {
+    if (guardGuestAction("Generating personalized AI outreach")) return;
     if (!selectedContact) return;
     const isRefinement = action !== "generate";
     setAiFeedback(null);

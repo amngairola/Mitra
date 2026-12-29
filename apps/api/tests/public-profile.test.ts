@@ -2,7 +2,7 @@ import request from "supertest";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import type { TokenConfig } from "../src/utils/authCrypto.js";
-import { createInMemoryStores } from "./inMemoryRepositories.js";
+import { createInMemoryStores, createTestUserAuth } from "./inMemoryRepositories.js";
 
 const TOKEN_CONFIG: TokenConfig = {
   accessSecret: "public-profile-test-access-secret-32chars",
@@ -29,15 +29,10 @@ describe("Public Career Profile & Portfolio API", () => {
   });
 
   async function registerUser(name: string, email: string) {
-    const res = await request(app).post("/api/auth/register").send({
-      name,
-      email,
-      password: "StrongPassword123",
-    });
-    expect(res.status).toBe(201);
+    const res = await createTestUserAuth(stores, TOKEN_CONFIG, email, name);
     return {
-      userId: res.body.user.id as string,
-      auth: { Authorization: `Bearer ${res.body.accessToken as string}` },
+      userId: res.userId,
+      auth: res.auth,
     };
   }
 

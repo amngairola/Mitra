@@ -1,18 +1,34 @@
 "use client";
 
-import { Mail, Menu, Plus } from "lucide-react";
+import { ArrowRight, Mail, Menu, Plus, Sparkles } from "lucide-react";
+import { signIn } from "next-auth/react";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
+import { GuestUpgradeProvider, useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { BrandLogo } from "@/components/layout/brand-logo";
 import { Sidebar } from "@/components/layout/sidebar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/providers/auth-provider";
 
 interface DashboardShellProps {
   children: ReactNode;
 }
 
-export function DashboardShell({ children }: DashboardShellProps) {
+function DashboardShellInner({ children }: DashboardShellProps) {
+  const { user } = useAuth();
+  const { isGuest, promptGuestUpgrade } = useGuestGuard();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
+
+  const handleUpgradeWithGoogle = async () => {
+    setConnectingGoogle(true);
+    try {
+      await signIn("google", { callbackUrl: "/auth/google/complete" });
+    } catch {
+      setConnectingGoogle(false);
+    }
+  };
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
@@ -55,6 +71,12 @@ export function DashboardShell({ children }: DashboardShellProps) {
             <div className="lg:hidden">
               <BrandLogo />
             </div>
+            {(user?.isGuest || user?.isDemo) && (
+              <Badge variant="warning" className="hidden sm:inline-flex gap-1 text-[11px]">
+                <Sparkles className="h-3 w-3" />
+                Demo Mode
+              </Badge>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -64,14 +86,46 @@ export function DashboardShell({ children }: DashboardShellProps) {
                 Composer
               </Link>
             </Button>
-            <Button size="sm" asChild>
-              <Link href="/jobs?add=1">
+            {isGuest ? (
+              <Button
+                size="sm"
+                onClick={() => promptGuestUpgrade("Saving permanent job applications")}
+              >
                 <Plus className="h-3.5 w-3.5" />
                 Add Job
-              </Link>
-            </Button>
+              </Button>
+            ) : (
+              <Button size="sm" asChild>
+                <Link href="/jobs?add=1">
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Job
+                </Link>
+              </Button>
+            )}
           </div>
         </header>
+
+        {isGuest && (
+          <div className="border-b border-amber-500/25 bg-amber-500/10 px-4 py-2.5 sm:px-6 lg:px-8">
+            <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 text-xs text-amber-100">
+              <p className="leading-relaxed">
+                <strong className="font-semibold text-amber-200">Demo Mode</strong> — Exploring an
+                isolated sample workspace. Sign in with Google to save your own applications,
+                resume, and AI outreach.
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                className="h-7 shrink-0 text-xs"
+                disabled={connectingGoogle}
+                onClick={() => void handleUpgradeWithGoogle()}
+              >
+                {connectingGoogle ? "Connecting…" : "Continue with Google"}
+                <ArrowRight className="h-3 w-3" />
+              </Button>
+            </div>
+          </div>
+        )}
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           {children}
@@ -87,5 +141,13 @@ export function DashboardShell({ children }: DashboardShellProps) {
         </footer>
       </div>
     </div>
+  );
+}
+
+export function DashboardShell({ children }: DashboardShellProps) {
+  return (
+    <GuestUpgradeProvider>
+      <DashboardShellInner>{children}</DashboardShellInner>
+    </GuestUpgradeProvider>
   );
 }

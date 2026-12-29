@@ -1,28 +1,19 @@
 import crypto from "node:crypto";
-import bcrypt from "bcryptjs";
 import jwt, { type SignOptions } from "jsonwebtoken";
 import { env } from "../config/env.js";
-
-const BCRYPT_ROUNDS = 12;
 
 export interface AccessTokenPayload {
   sub: string;
   email: string;
   type: "access";
+  isGuest?: boolean;
+  guestExpiresAt?: number;
 }
 
 export interface RefreshTokenPayload {
   sub: string;
   jti: string;
   type: "refresh";
-}
-
-export async function hashPassword(plainPassword: string): Promise<string> {
-  return bcrypt.hash(plainPassword, BCRYPT_ROUNDS);
-}
-
-export async function verifyPassword(plainPassword: string, passwordHash: string): Promise<boolean> {
-  return bcrypt.compare(plainPassword, passwordHash);
 }
 
 export function hashToken(token: string): string {
@@ -50,6 +41,11 @@ export interface TokenConfig {
   refreshSecret: string;
   accessExpiresIn: string;
   refreshExpiresIn: string;
+  guestSessionTtl?: string;
+}
+
+export function getGuestSessionTtlMs(config: TokenConfig = getDefaultTokenConfig()): number {
+  return parseDurationToMs(config.guestSessionTtl ?? "24h");
 }
 
 export function getDefaultTokenConfig(): TokenConfig {
@@ -58,17 +54,20 @@ export function getDefaultTokenConfig(): TokenConfig {
     refreshSecret: env.JWT_REFRESH_SECRET,
     accessExpiresIn: env.JWT_ACCESS_EXPIRES_IN,
     refreshExpiresIn: env.JWT_REFRESH_EXPIRES_IN,
+    guestSessionTtl: env.GUEST_SESSION_TTL,
   };
 }
 
 export function signAccessToken(
-  user: { id: string; email: string },
+  user: { id: string; email: string; isGuest?: boolean; guestExpiresAt?: number },
   config: TokenConfig = getDefaultTokenConfig(),
 ): string {
   const payload: AccessTokenPayload = {
     sub: user.id,
     email: user.email,
     type: "access",
+    ...(user.isGuest ? { isGuest: true } : {}),
+    ...(typeof user.guestExpiresAt === "number" ? { guestExpiresAt: user.guestExpiresAt } : {}),
   };
   const options: SignOptions = {
     expiresIn: config.accessExpiresIn as SignOptions["expiresIn"],
@@ -80,22 +79,30 @@ export function signAccessToken(
 export function signRefreshToken(
   userId: string,
   config: TokenConfig = getDefaultTokenConfig(),
+  expiresAtOverride?: Date,
 ): { token: string; tokenHash: string; expiresAt: Date } {
   const payload: RefreshTokenPayload = {
     sub: userId,
     jti: crypto.randomUUID(),
     type: "refresh",
   };
+  const defaultExpiryMs = parseDurationToMs(config.refreshExpiresIn);
+  const now = Date.now();
+  const targetExpiresAt =
+    expiresAtOverride && expiresAtOverride.getTime() < now + defaultExpiryMs
+      ? expiresAtOverride
+      : new Date(now + defaultExpiryMs);
+  const ttlSeconds = Math.max(1, Math.floor((targetExpiresAt.getTime() - now) / 1000));
+
   const options: SignOptions = {
-    expiresIn: config.refreshExpiresIn as SignOptions["expiresIn"],
+    expiresIn: expiresAtOverride ? ttlSeconds : (config.refreshExpiresIn as SignOptions["expiresIn"]),
     algorithm: "HS256",
   };
   const token = jwt.sign(payload, config.refreshSecret, options);
-  const expiresAt = new Date(Date.now() + parseDurationToMs(config.refreshExpiresIn));
   return {
     token,
     tokenHash: hashToken(token),
-    expiresAt,
+    expiresAt: targetExpiresAt,
   };
 }
 

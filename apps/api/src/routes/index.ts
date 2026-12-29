@@ -41,7 +41,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   const router = Router();
 
   router.use("/health", healthRouter);
-  router.use("/auth", createAuthRouter(deps.authService, deps.requireAuth));
+  router.use(
+    "/auth",
+    createAuthRouter(deps.authService, deps.requireAuth, () => deps.demoService.loginAsDemo()),
+  );
   router.use("/profile", createProfileRouter(deps.profileService, deps.requireAuth));
   router.use(
     "/public-profile",

@@ -1,26 +1,16 @@
 "use client";
 
-import { DEMO_LOGIN_CREDENTIALS, type ApiErrorResponse } from "@applyflow/shared";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { AlertCircle, Eye, Loader2, Sparkles } from "lucide-react";
+import { AlertCircle, ArrowRight, Eye, Loader2, ShieldCheck, Sparkles } from "lucide-react";
 import { signIn } from "next-auth/react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Controller, useForm } from "react-hook-form";
 import { GoogleAuthButton } from "@/components/features/auth/google-auth-button";
-import { FormFieldError } from "@/components/shared/form-field-error";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { ApiClientError } from "@/lib/api-client";
-import { loginSchema, type LoginFormValues } from "@/lib/schemas/auth.schema";
 import { useAuth } from "@/providers/auth-provider";
 import { authService } from "@/services/auth.service";
-import { demoService } from "@/services/demo.service";
 
 function getSafeNextPath(raw: string | null): string {
   if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/dashboard";
@@ -31,7 +21,7 @@ function getSafeNextPath(raw: string | null): string {
 }
 
 function formatMissingConfigMessage(): string {
-  return "Google Sign-In is currently unavailable. Please sign in with your email and password.";
+  return "Google Sign-In is temporarily unavailable on this environment. You can continue exploring Mitraa as a Guest.";
 }
 
 function mapAuthError(
@@ -42,13 +32,6 @@ function mapAuthError(
   message: string;
 } {
   switch (code) {
-    case "ACCOUNT_EXISTS_WITH_PASSWORD":
-      return {
-        title: "Account already exists",
-        message:
-          fallbackMessage ||
-          "An account with this email already exists. Please sign in with your email and password.",
-      };
     case "GOOGLE_ACCOUNT_MISMATCH":
       return {
         title: "Google account mismatch",
@@ -67,11 +50,25 @@ function mapAuthError(
         title: "Google verification failed",
         message: "We could not verify your Google account. Please try again.",
       };
+    case "GOOGLE_VERIFICATION_TIMEOUT":
+    case "GOOGLE_EXCHANGE_TIMEOUT":
+    case "GATEWAY_TIMEOUT":
+      return {
+        title: "Sign-in timed out",
+        message:
+          fallbackMessage || "The authentication server took too long to respond. Please try again.",
+      };
+    case "GUEST_SESSION_EXPIRED":
+      return {
+        title: "Guest session expired",
+        message:
+          "Your temporary guest session has expired. Continue with Google for a permanent account or start a fresh guest session.",
+      };
     case "AccessDenied":
       return {
-        title: "Google Sign-In access denied",
+        title: "Google Sign-In cancelled or denied",
         message:
-          "Access was denied by Google. If this app is currently in testing, ask the developer to add your Google account as an approved test user.",
+          "Google sign-in was cancelled or access was denied. If this app is currently in testing, ask the developer to add your Google account as an approved test user.",
       };
     case "OAuthSignin":
     case "OAuthCallbackError":
@@ -101,7 +98,7 @@ export function LoginForm({ isGoogleConfigured = true }: LoginFormProps) {
   const searchParams = useSearchParams();
   const { setSession, status } = useAuth();
 
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGuestLoading, setIsGuestLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ title: string; message: string } | null>(null);
 
@@ -120,82 +117,29 @@ export function LoginForm({ isGoogleConfigured = true }: LoginFormProps) {
     }
   }, [searchParams]);
 
-  const {
-    register,
-    control,
-    setError,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<LoginFormValues>({
-    resolver: zodResolver(loginSchema),
-    defaultValues: {
-      email: "",
-      password: "",
-      rememberMe: true,
-    },
-  });
-
-  const onSubmit = async (values: LoginFormValues) => {
-    if (isSubmitting || isGoogleLoading) return;
+  const handleGuestClick = async () => {
+    if (isGuestLoading || isGoogleLoading) return;
     setFeedback(null);
-    setIsSubmitting(true);
+    setIsGuestLoading(true);
     try {
-      const auth = await authService.login({
-        email: values.email,
-        password: values.password,
-      });
-      setSession(auth);
-      router.replace(nextPath);
-    } catch (error) {
-      if (error instanceof ApiClientError) {
-        if (error.status === 400 && error.code === "VALIDATION_ERROR") {
-          const details = (error.details as ApiErrorResponse | undefined)?.error?.details ?? [];
-          let mappedFieldError = false;
-          for (const item of details) {
-            if (item.field === "email" || item.field === "password") {
-              setError(item.field, { type: "server", message: item.message });
-              mappedFieldError = true;
-            }
-          }
-          if (mappedFieldError) return;
-        }
-        setFeedback({
-          title: error.status >= 500 ? "Service unavailable" : "Unable to sign in",
-          message: error.message,
-        });
-      } else {
-        setFeedback({
-          title: "Connection error",
-          message: "Could not reach the Mitraa authentication server.",
-        });
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleDemoLogin = async () => {
-    if (isSubmitting || isGoogleLoading) return;
-    setFeedback(null);
-    setIsSubmitting(true);
-    try {
-      const auth = await demoService.loginAsDemo();
+      const auth = await authService.continueAsGuest();
       setSession(auth);
       router.replace("/dashboard");
     } catch (error) {
       setFeedback({
-        title: "Demo unavailable",
+        title: "Guest mode unavailable",
         message:
           error instanceof ApiClientError
             ? error.message
-            : "Could not start the demo session right now.",
+            : "Could not launch a guest workspace right now. Please try again.",
       });
     } finally {
-      setIsSubmitting(false);
+      setIsGuestLoading(false);
     }
   };
 
   const handleGoogleClick = async () => {
+    if (isGuestLoading || isGoogleLoading) return;
     if (!isGoogleConfigured) {
       setFeedback({
         title: "Google Sign-In unavailable",
@@ -216,16 +160,32 @@ export function LoginForm({ isGoogleConfigured = true }: LoginFormProps) {
     }
   };
 
+  const busy = isGuestLoading || isGoogleLoading;
+
   return (
-    <Card className="border-border bg-card">
-      <CardHeader className="space-y-1.5">
-        <CardTitle className="text-xl">Sign in to Mitraa</CardTitle>
-        <CardDescription>
-          Continue with Google or sign in with your Mitraa email and password.
+    <Card className="border-border bg-card shadow-xl shadow-black/25">
+      <CardHeader className="space-y-2 pb-4">
+        <div className="inline-flex w-fit items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-orange-300">
+          <Sparkles className="h-3 w-3 text-primary" />
+          One-Click Access
+        </div>
+        <CardTitle className="text-2xl tracking-tight">Welcome to Mitraa</CardTitle>
+        <CardDescription className="leading-relaxed">
+          Sign in with Google to save your career profile, job pipeline, and outreach templates, or
+          explore immediately as a Guest.
         </CardDescription>
       </CardHeader>
+
       <CardContent className="space-y-5">
-        <GoogleAuthButton isLoading={isGoogleLoading} onClick={handleGoogleClick} />
+        {feedback && (
+          <Alert variant="destructive">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <div>
+              <AlertTitle>{feedback.title}</AlertTitle>
+              <AlertDescription>{feedback.message}</AlertDescription>
+            </div>
+          </Alert>
+        )}
 
         {!isGoogleConfigured && !feedback && (
           <Alert variant="destructive">
@@ -237,109 +197,49 @@ export function LoginForm({ isGoogleConfigured = true }: LoginFormProps) {
           </Alert>
         )}
 
-        <div className="relative flex items-center gap-3 text-xs text-zinc-500">
-          <div className="h-px flex-1 bg-border" />
-          <span className="uppercase tracking-wider">or with email</span>
-          <div className="h-px flex-1 bg-border" />
-        </div>
+        <div className="space-y-3">
+          <GoogleAuthButton
+            label={isGoogleLoading ? "Connecting to Google…" : "Continue with Google"}
+            isLoading={isGoogleLoading}
+            disabled={isGuestLoading}
+            onClick={handleGoogleClick}
+          />
 
-        {feedback && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-            <div>
-              <AlertTitle>{feedback.title}</AlertTitle>
-              <AlertDescription>{feedback.message}</AlertDescription>
-            </div>
-          </Alert>
-        )}
-
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
-          <div className="space-y-1.5">
-            <Label htmlFor="login-email">Email</Label>
-            <Input
-              id="login-email"
-              type="email"
-              placeholder="you@example.com"
-              autoComplete="email"
-              {...register("email")}
-            />
-            <FormFieldError message={errors.email?.message} />
+          <div className="relative flex items-center gap-3 py-1 text-[11px] text-zinc-500">
+            <div className="h-px flex-1 bg-border" />
+            <span className="uppercase tracking-wider">or explore first</span>
+            <div className="h-px flex-1 bg-border" />
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="login-password">Password</Label>
-            <Input
-              id="login-password"
-              type="password"
-              placeholder="Enter your password"
-              autoComplete="current-password"
-              {...register("password")}
-            />
-            <FormFieldError message={errors.password?.message} />
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <div className="flex items-center gap-2">
-              <Controller
-                control={control}
-                name="rememberMe"
-                render={({ field }) => (
-                  <Checkbox
-                    id="remember-me"
-                    checked={Boolean(field.value)}
-                    onCheckedChange={(checked) => field.onChange(Boolean(checked))}
-                  />
-                )}
-              />
-              <Label htmlFor="remember-me" className="text-xs font-normal text-muted-foreground">
-                Keep me signed in on this device
-              </Label>
-            </div>
-          </div>
-
-          <Button type="submit" className="w-full h-10" disabled={isSubmitting || isGoogleLoading}>
-            {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-            Sign In
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full h-11 bg-[#121216] hover:bg-[#1a1a20] justify-between px-4"
+            disabled={busy}
+            onClick={() => void handleGuestClick()}
+          >
+            <span className="inline-flex items-center gap-2">
+              {isGuestLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+              ) : (
+                <Eye className="h-4 w-4 text-primary" />
+              )}
+              <span>{isGuestLoading ? "Preparing Guest Workspace…" : "Continue as Guest"}</span>
+            </span>
+            <ArrowRight className="h-4 w-4 text-zinc-400" />
           </Button>
-        </form>
-
-        <div className="space-y-3 border-t border-border pt-4">
-          <p className="text-center text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-            Recruiter Preview
-          </p>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isSubmitting || isGoogleLoading}
-              onClick={() => void handleDemoLogin()}
-              className="w-full"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-primary" />
-              Explore Recruiter Demo
-            </Button>
-            <Button asChild variant="ghost" size="sm" className="w-full border border-border/70">
-              <Link href="/guest">
-                <Eye className="h-3.5 w-3.5" />
-                Continue as Guest
-              </Link>
-            </Button>
-          </div>
-          <p className="text-center text-[10px] text-zinc-500">
-            Demo credentials (sample data only):{" "}
-            <span className="font-mono text-zinc-400">{DEMO_LOGIN_CREDENTIALS.email}</span> /{" "}
-            <span className="font-mono text-zinc-400">{DEMO_LOGIN_CREDENTIALS.password}</span>
-          </p>
         </div>
 
-        <div className="flex items-center justify-center pt-1 text-xs text-muted-foreground">
-          <span>
-            New here?{" "}
-            <Link href="/register" className="font-medium text-primary hover:underline">
-              Create an account
-            </Link>
-          </span>
+        <div className="rounded-xl border border-border/80 bg-[#111114] p-3.5 space-y-1.5 text-xs text-muted-foreground">
+          <p className="flex items-center gap-1.5 font-medium text-zinc-200">
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+            Identity-only Google Sign-In &amp; Isolated Guest Demo
+          </p>
+          <p className="leading-relaxed">
+            Google Sign-In uses only your basic profile (<code className="text-[11px] text-zinc-300">openid email profile</code>)
+            and never accesses your Gmail inbox. Guest mode opens a temporary isolated workspace with
+            realistic sample applications, referrals, and outreach drafts.
+          </p>
         </div>
       </CardContent>
     </Card>

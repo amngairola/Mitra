@@ -24,6 +24,7 @@ interface AuthContextValue {
   accessToken: string | null;
   status: AuthStatus;
   authError: string | null;
+  sessionExpiredCode: string | null;
   explicitLogout: boolean;
   setSession: (auth: AuthResponse) => void;
   clearSession: () => void;
@@ -53,6 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionExpiredCode, setSessionExpiredCode] = useState<string | null>(null);
   const [explicitLogout, setExplicitLogout] = useState(false);
   const accessTokenRef = useRef<string | null>(null);
   const currentUserIdRef = useRef<string | null>(null);
@@ -68,7 +70,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const setSession = useCallback(
     (auth: AuthResponse) => {
-      if (currentUserIdRef.current && currentUserIdRef.current !== auth.user.id) {
+      if (currentUserIdRef.current !== auth.user.id) {
         queryClient.clear();
       }
       currentUserIdRef.current = auth.user.id;
@@ -76,6 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accessTokenRef.current = auth.accessToken;
       setExplicitLogout(false);
       setAuthError(null);
+      setSessionExpiredCode(null);
       setUser(auth.user);
       setAccessToken(auth.accessToken);
       setStatus("authenticated");
@@ -84,12 +87,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const clearLocalSession = useCallback(
-    (isExplicitLogout = false) => {
+    (isExplicitLogout = false, expiredCode: string | null = null) => {
       currentUserIdRef.current = null;
       sessionEpochRef.current += 1;
       accessTokenRef.current = null;
       setExplicitLogout(isExplicitLogout);
       setAuthError(null);
+      setSessionExpiredCode(expiredCode);
       setUser(null);
       setAccessToken(null);
       setStatus("unauthenticated");
@@ -126,7 +130,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (sessionEpochRef.current === startEpoch && mountedRef.current) {
         if (isDefinitiveAuthFailure(error)) {
           console.info(`[auth.restore] refresh_failed reason=${getSafeRestoreReason(error)}`);
-          clearLocalSession(false);
+          const code = error instanceof ApiClientError ? error.code : null;
+          clearLocalSession(false, code === "GUEST_SESSION_EXPIRED" ? code : null);
         } else {
           // Do not destroy a potentially valid refresh session on temporary network/5xx failure.
           console.info(`[auth.restore] refresh_transient_failure reason=${getSafeRestoreReason(error)}`);
@@ -178,7 +183,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         console.info(`[auth.restore] refresh_request_status=${statusCode} reason=${reason}`);
 
         if (isDefinitiveAuthFailure(error)) {
-          clearLocalSession(false);
+          const code = error instanceof ApiClientError ? error.code : null;
+          clearLocalSession(false, code === "GUEST_SESSION_EXPIRED" ? code : null);
           console.info(`[auth.restore] completed=unauthenticated reason=${reason}`);
         } else {
           // Keep status recoverable instead of logging out on temporary backend/network outages.
@@ -243,6 +249,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accessToken,
       status,
       authError,
+      sessionExpiredCode,
       explicitLogout,
       setSession,
       clearSession,
@@ -255,6 +262,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accessToken,
       status,
       authError,
+      sessionExpiredCode,
       explicitLogout,
       setSession,
       clearSession,

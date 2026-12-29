@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { JobCard } from "@/components/features/jobs/job-card";
 import { JobFiltersBar, type JobsFilterState } from "@/components/features/jobs/job-filters";
 import { JobTable } from "@/components/features/jobs/job-table";
@@ -66,6 +67,7 @@ export function JobsView() {
 
   const updateStatus = useUpdateJobStatus();
   const deleteJob = useDeleteJob();
+  const { guardGuestAction } = useGuestGuard();
 
   const jobs = jobsQuery.data?.jobs ?? [];
   const pagination = jobsQuery.data?.pagination ?? {
@@ -84,6 +86,7 @@ export function JobsView() {
   };
 
   const handleStatusChange = (id: string, status: JobStatus) => {
+    if (guardGuestAction("Updating job status")) return;
     updateStatus.mutate(
       { id, status },
       {
@@ -96,6 +99,7 @@ export function JobsView() {
 
   const handleConfirmDelete = () => {
     if (!jobToDelete) return;
+    if (guardGuestAction("Deleting job applications")) return;
     deleteJob.mutate(jobToDelete.id, {
       onSuccess: () => {
         toast.success("Job deleted.");
@@ -112,7 +116,12 @@ export function JobsView() {
         title="Jobs"
         description="Save opportunities from pasted descriptions, screenshots, or public job URLs and track every status."
         actions={
-          <Button onClick={() => setDialogOpen(true)}>
+          <Button
+            onClick={() => {
+              if (guardGuestAction("Saving permanent job applications")) return;
+              setDialogOpen(true);
+            }}
+          >
             <Plus className="h-4 w-4" />
             Add Job
           </Button>

@@ -18,7 +18,7 @@ import {
   getPendingResumeDeletions,
   retryPendingResumeDeletions,
 } from "../src/utils/resumeCleanup.js";
-import { createInMemoryStores } from "./inMemoryRepositories.js";
+import { createInMemoryStores, createTestUserAuth } from "./inMemoryRepositories.js";
 import { buildSampleResumePdf } from "./pdfFixture.js";
 
 const TOKEN_CONFIG: TokenConfig = {
@@ -45,15 +45,11 @@ describe("Privacy, Resume Replacement Lifecycle & AI Referral Outreach", () => {
     clearPendingResumeDeletionsForTests();
   });
 
-  async function registerAndAuth(app: ReturnType<typeof createApp>, email: string, name: string) {
-    const res = await request(app).post("/api/auth/register").send({
-      name,
-      email,
-      password: "StrongPassword123",
-    });
+  async function registerAndAuth(_app: ReturnType<typeof createApp>, email: string, name: string) {
+    const res = await createTestUserAuth(stores, TOKEN_CONFIG, email, name);
     return {
-      userId: res.body.user.id as string,
-      auth: { Authorization: `Bearer ${res.body.accessToken as string}` },
+      userId: res.userId,
+      auth: res.auth,
     };
   }
 

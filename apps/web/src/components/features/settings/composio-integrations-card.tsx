@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,7 @@ import {
 import { ApiClientError } from "@/lib/api-client";
 
 export function ComposioIntegrationsCard() {
+  const { isGuest, promptGuestUpgrade } = useGuestGuard();
   const statusQuery = useComposioStatus();
   const connectToolkit = useConnectComposioToolkit();
   const searchTools = useSearchComposioTools();
@@ -163,7 +165,23 @@ export function ComposioIntegrationsCard() {
       </CardHeader>
 
       <CardContent className="space-y-5">
-        {statusQuery.isLoading ? (
+        {isGuest ? (
+          <Alert>
+            <div className="space-y-2 text-xs">
+              <AlertTitle>Permanent account required</AlertTitle>
+              <p className="opacity-90 leading-relaxed">
+                Create your free account with Google to unlock this feature and save your progress.
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => promptGuestUpgrade("Connecting external accounts")}
+              >
+                Continue with Google
+              </Button>
+            </div>
+          </Alert>
+        ) : statusQuery.isLoading ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
             Checking Composio integrations…

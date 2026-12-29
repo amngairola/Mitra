@@ -7,27 +7,24 @@ import {
   LogOut,
   Mail,
   MessageSquareQuote,
-  RotateCcw,
   Settings,
+  Sparkles,
   UserRound,
   Users,
   X,
 } from "lucide-react";
+import { signIn } from "next-auth/react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { toast } from "sonner";
 import { BrandLogo } from "@/components/layout/brand-logo";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { useQueryClient } from "@tanstack/react-query";
-import { ApiClientError } from "@/lib/api-client";
 import { getInitials } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/providers/auth-provider";
-import { demoService } from "@/services/demo.service";
 
 const PRIMARY_NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -52,25 +49,21 @@ interface SidebarProps {
 export function Sidebar({ onNavigate, showCloseButton = false, onClose }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const queryClient = useQueryClient();
   const { user, logout } = useAuth();
-  const [isResettingDemo, setIsResettingDemo] = useState(false);
+  const [isConnectingGoogle, setIsConnectingGoogle] = useState(false);
 
+  const isGuest = Boolean(user?.isGuest || user?.isDemo);
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
   const displayName = user?.name ?? "Account";
-  const displayEmail = user?.email ?? "";
+  const displayEmail = isGuest ? "Temporary Guest Session" : (user?.email ?? "");
   const initials = getInitials(displayName) || "MT";
 
-  const handleResetDemo = async () => {
-    setIsResettingDemo(true);
+  const handleContinueWithGoogle = async () => {
+    setIsConnectingGoogle(true);
     try {
-      await demoService.reset();
-      await queryClient.invalidateQueries();
-      toast.success("Demo workspace reset to sample data.");
-    } catch (err) {
-      toast.error(err instanceof ApiClientError ? err.message : "Could not reset demo data.");
-    } finally {
-      setIsResettingDemo(false);
+      await signIn("google", { callbackUrl: "/auth/google/complete" });
+    } catch {
+      setIsConnectingGoogle(false);
     }
   };
 
@@ -146,7 +139,7 @@ export function Sidebar({ onNavigate, showCloseButton = false, onClose }: Sideba
       </nav>
 
       <div className="mt-auto p-3 space-y-3">
-        {user?.isDemo && (
+        {isGuest && (
           <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <Badge variant="warning" className="text-[10px]">
@@ -156,14 +149,13 @@ export function Sidebar({ onNavigate, showCloseButton = false, onClose }: Sideba
             </div>
             <Button
               type="button"
-              variant="outline"
               size="sm"
-              disabled={isResettingDemo}
-              onClick={() => void handleResetDemo()}
-              className="h-7 w-full text-[11px] border-amber-500/30 text-amber-100 hover:bg-amber-500/20"
+              disabled={isConnectingGoogle}
+              onClick={() => void handleContinueWithGoogle()}
+              className="h-7 w-full text-[11px]"
             >
-              <RotateCcw className={`h-3 w-3 ${isResettingDemo ? "animate-spin" : ""}`} />
-              {isResettingDemo ? "Resetting…" : "Reset Demo Data"}
+              <Sparkles className="h-3 w-3" />
+              {isConnectingGoogle ? "Connecting…" : "Continue with Google"}
             </Button>
           </div>
         )}
@@ -182,7 +174,7 @@ export function Sidebar({ onNavigate, showCloseButton = false, onClose }: Sideba
         </div>
         <Button variant="outline" size="sm" className="w-full text-xs" onClick={handleLogout}>
           <LogOut className="h-3.5 w-3.5" />
-          Logout
+          {isGuest ? "Exit Guest Mode" : "Logout"}
         </Button>
       </div>
     </aside>

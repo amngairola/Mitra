@@ -1,6 +1,7 @@
 import { publicSlugParamSchema, upsertPublicProfileSchema } from "@applyflow/shared";
 import { Router, type RequestHandler } from "express";
 import { createRateLimit } from "../../middleware/rateLimit.js";
+import { requirePermanentUser } from "../../middleware/requirePermanentUser.js";
 import { validateRequest } from "../../middleware/validate.js";
 import type { TokenConfig } from "../../utils/authCrypto.js";
 import { createPublicProfileController } from "./publicProfile.controller.js";
@@ -31,13 +32,14 @@ export function createPublicProfileRouter(
   router.put(
     "/me",
     requireAuth,
+    requirePermanentUser,
     validateRequest({ body: upsertPublicProfileSchema }),
     controller.updateMe,
   );
   router.get("/preview", requireAuth, controller.getPreview);
-  router.post("/sync", requireAuth, controller.sync);
-  router.post("/publish", requireAuth, controller.publish);
-  router.post("/unpublish", requireAuth, controller.unpublish);
+  router.post("/sync", requireAuth, requirePermanentUser, controller.sync);
+  router.post("/publish", requireAuth, requirePermanentUser, controller.publish);
+  router.post("/unpublish", requireAuth, requirePermanentUser, controller.unpublish);
 
   // Public rate-limited endpoints (register before /:slug)
   router.get(

@@ -2,6 +2,11 @@ import { getToken } from "next-auth/jwt";
 import { NextResponse, type NextRequest } from "next/server";
 import { getBackendBaseUrl, rewriteBackendSetCookie } from "@/lib/cookie-proxy";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 45;
+
+const BACKEND_EXCHANGE_TIMEOUT_MS = 25_000;
+
 const AUTH_JS_COOKIES = [
   "authjs.session-token",
   "__Secure-authjs.session-token",
@@ -25,14 +30,14 @@ function clearAuthJsCookies(response: NextResponse): void {
 }
 
 /**
- * Server-side bridge connecting NextAuth.js v5 Google OAuth to the existing
- * ApplyFlow Express authentication endpoint (POST /api/auth/google).
+ * Server-side bridge connecting NextAuth.js v5 Google OAuth to the Express
+ * authentication endpoint (POST /api/auth/google).
  *
- * Security guarantees:
+ * Security & reliability guarantees:
  * - Reads the Google ID token strictly from the encrypted server-side Auth.js JWT cookie.
- * - Never exposes the Google ID token, Google access token, or Client Secret to browser JS.
- * - Forwards Express's HttpOnly refresh cookie directly to the browser without reading/exposing it.
- * - Immediately clears Auth.js bridge cookies after single-use exchange.
+ * - Uses a bounded timeout so stalled cold-start/upstream calls never hang indefinitely.
+ * - Preserves the temporary Auth.js cookie on transient 502/503/504 errors so immediate Retry works.
+ * - Clears temporary Auth.js bridge cookies immediately upon completion or definitive auth error.
  */
 export async function POST(req: NextRequest) {
   const totalStart = performance.now();
@@ -64,7 +69,6 @@ export async function POST(req: NextRequest) {
     secureCookie: preferredSecure,
   });
 
-  // Fallback only if neither cookie name hint matched
   if (!resolvedToken && !hasSecureCookie && !hasStandardCookie) {
     resolvedToken = await getToken({
       req,
@@ -94,7 +98,7 @@ export async function POST(req: NextRequest) {
   try {
     backendBaseUrl = getBackendBaseUrl();
   } catch {
-    const unavailable = NextResponse.json(
+    return NextResponse.json(
       {
         error: {
           code: "BACKEND_NOT_CONFIGURED",
@@ -103,8 +107,6 @@ export async function POST(req: NextRequest) {
       },
       { status: 503 },
     );
-    clearAuthJsCookies(unavailable);
-    return unavailable;
   }
 
   const backendStart = performance.now();
@@ -115,40 +117,59 @@ export async function POST(req: NextRequest) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ idToken: googleIdToken }),
       cache: "no-store",
+      signal:
+        typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(BACKEND_EXCHANGE_TIMEOUT_MS)
+          : undefined,
     });
-  } catch {
-    const badGateway = NextResponse.json(
+  } catch (error) {
+    const isTimeout =
+      error instanceof Error &&
+      (error.name === "TimeoutError" || error.name === "AbortError");
+    // Preserve Auth.js cookie on transient timeout/network errors so immediate retry succeeds.
+    return NextResponse.json(
       {
         error: {
-          code: "BACKEND_UNREACHABLE",
-          message: "Could not reach the ApplyFlow authentication server.",
+          code: isTimeout ? "GATEWAY_TIMEOUT" : "BACKEND_UNREACHABLE",
+          message: isTimeout
+            ? "The authentication server took too long to respond. Please retry."
+            : "Could not reach the Mitraa authentication server. Please retry.",
         },
       },
-      { status: 502 },
+      { status: isTimeout ? 504 : 502 },
     );
-    clearAuthJsCookies(badGateway);
-    return badGateway;
   }
   const backendMs = Math.round(performance.now() - backendStart);
 
+  const contentType = backendResponse.headers.get("content-type") ?? "";
   let body: unknown;
-  try {
-    body = await backendResponse.json();
-  } catch {
+  if (contentType.toLowerCase().includes("application/json")) {
+    try {
+      body = await backendResponse.json();
+    } catch {
+      body = {
+        error: {
+          code: "INVALID_BACKEND_RESPONSE",
+          message: "Received an invalid response from the authentication server.",
+        },
+      };
+    }
+  } else {
     body = {
       error: {
-        code: "INVALID_BACKEND_RESPONSE",
-        message: "Received an invalid response from the authentication server.",
+        code: "BACKEND_UNAVAILABLE",
+        message: "The authentication server is temporarily unavailable. Please retry.",
       },
     };
   }
 
   const response = NextResponse.json(body, { status: backendResponse.status });
 
-  // CRITICAL: Clear temporary NextAuth bridge cookies FIRST.
-  // NextResponse.cookies.set() rebuilds the Set-Cookie header map and silently
-  // wipes any headers added earlier via response.headers.append("Set-Cookie", ...).
-  clearAuthJsCookies(response);
+  // Clear temporary NextAuth bridge cookies ONLY on success or definitive 4xx auth error.
+  // Keep them on transient 5xx so the user can retry immediately without repeating Google OAuth.
+  if (backendResponse.ok || (backendResponse.status >= 400 && backendResponse.status < 500)) {
+    clearAuthJsCookies(response);
+  }
 
   let refreshCookieForwarded = false;
   if (backendResponse.ok) {

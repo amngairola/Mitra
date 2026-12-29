@@ -9,7 +9,7 @@ import { GeminiEmailFallback } from "../src/modules/ai/geminiEmailFallback.js";
 import { HuggingFaceEmailModel } from "../src/modules/ai/huggingFaceEmailModel.js";
 import type { TokenConfig } from "../src/utils/authCrypto.js";
 import { extractJobFromHtml, extractJobFromText } from "../src/utils/jobExtractor.js";
-import { createInMemoryStores } from "./inMemoryRepositories.js";
+import { createInMemoryStores, createTestUserAuth } from "./inMemoryRepositories.js";
 
 const TOKEN_CONFIG: TokenConfig = {
   accessSecret: "job-composer-access-secret-minimum-32-chars",
@@ -55,16 +55,11 @@ describe("Job Extraction, Job-to-Email Auto-Population, and Resilience", () => {
     stores = createInMemoryStores();
   });
 
-  async function registerAndAuth(app: ReturnType<typeof createApp>, email: string, name: string) {
-    const res = await request(app).post("/api/auth/register").send({
-      name,
-      email,
-      password: "StrongPassword123",
-    });
-    expect(res.status).toBe(201);
+  async function registerAndAuth(_app: ReturnType<typeof createApp>, email: string, name: string) {
+    const res = await createTestUserAuth(stores, TOKEN_CONFIG, email, name);
     return {
-      userId: res.body.user.id as string,
-      auth: { Authorization: `Bearer ${res.body.accessToken as string}` },
+      userId: res.userId,
+      auth: res.auth,
     };
   }
 

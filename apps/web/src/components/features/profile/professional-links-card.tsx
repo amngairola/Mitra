@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -79,6 +80,7 @@ function isValidHttpUrl(raw: string): boolean {
 }
 
 export function ProfessionalLinksCard({ links }: { links: ProfessionalLinkDTO[] }) {
+  const { guardGuestAction } = useGuestGuard();
   const createLink = useCreateProfessionalLink();
   const updateLink = useUpdateProfessionalLink();
   const reorderLinks = useReorderProfessionalLinks();
@@ -100,6 +102,7 @@ export function ProfessionalLinksCard({ links }: { links: ProfessionalLinkDTO[] 
   );
 
   const handleCreate = async () => {
+    if (guardGuestAction("Saving professional links")) return;
     const label = addDraft.label.trim() || CATEGORY_LABELS[addDraft.category];
     if (!isValidHttpUrl(addDraft.url)) {
       toast.error("Enter a valid URL starting with http:// or https://");
@@ -122,6 +125,7 @@ export function ProfessionalLinksCard({ links }: { links: ProfessionalLinkDTO[] 
   };
 
   const handleStartEdit = (link: ProfessionalLinkDTO) => {
+    if (guardGuestAction("Updating professional links")) return;
     setEditingId(link.id);
     setEditDraft({
       label: link.label,

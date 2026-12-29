@@ -10,7 +10,7 @@ import { useAuth } from "@/providers/auth-provider";
 const AUTH_ROUTES = ["/login", "/register", "/auth/"];
 
 export function AuthGuard({ children }: { children: ReactNode }) {
-  const { status, authError, explicitLogout, retrySessionRestore } = useAuth();
+  const { status, authError, sessionExpiredCode, explicitLogout, retrySessionRestore } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
 
@@ -18,13 +18,17 @@ export function AuthGuard({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (status === "unauthenticated" && !isAuthRoute) {
-      const next =
-        !explicitLogout && pathname && pathname !== "/"
-          ? `?next=${encodeURIComponent(pathname)}`
-          : "";
-      router.replace(`/login${next}`);
+      const params = new URLSearchParams();
+      if (sessionExpiredCode) {
+        params.set("error", sessionExpiredCode);
+      }
+      if (!explicitLogout && pathname && pathname !== "/") {
+        params.set("next", pathname);
+      }
+      const query = params.toString();
+      router.replace(query ? `/login?${query}` : "/login");
     }
-  }, [status, explicitLogout, isAuthRoute, pathname, router]);
+  }, [status, sessionExpiredCode, explicitLogout, isAuthRoute, pathname, router]);
 
   if (status === "loading") {
     return (

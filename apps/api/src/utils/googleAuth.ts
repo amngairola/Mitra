@@ -41,9 +41,12 @@ function getSharedGoogleOAuthClient(clientId: string): OAuth2Client {
   return cachedGoogleClient;
 }
 
+const GOOGLE_VERIFY_TIMEOUT_MS = 10_000;
+
 /**
  * Verifies a Google Sign-In ID token server-side.
  * Reuses a singleton OAuth2Client so Google's JWKS certificates remain cached across logins.
+ * Applies a bounded timeout so stalled JWKS fetches cannot hang authentication indefinitely.
  * Intentionally verifies identity only — does NOT request or grant Gmail scopes.
  */
 export const defaultGoogleTokenVerifier: GoogleTokenVerifier = async (idToken: string) => {
@@ -52,17 +55,31 @@ export const defaultGoogleTokenVerifier: GoogleTokenVerifier = async (idToken: s
     throw new AppError(
       503,
       "GOOGLE_AUTH_NOT_CONFIGURED",
-      "Google Sign-In is currently unavailable. Please sign in with your email and password.",
+      "Google Sign-In is currently unavailable. Please try again or continue as Guest.",
     );
   }
 
   const client = getSharedGoogleOAuthClient(env.GOOGLE_CLIENT_ID);
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const ticket = await client.verifyIdToken({
-      idToken,
-      audience: env.GOOGLE_CLIENT_ID,
-    });
+    const ticket = await Promise.race([
+      client.verifyIdToken({
+        idToken,
+        audience: env.GOOGLE_CLIENT_ID,
+      }),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new AppError(
+              504,
+              "GOOGLE_VERIFICATION_TIMEOUT",
+              "Google identity verification timed out. Please try again.",
+            ),
+          );
+        }, GOOGLE_VERIFY_TIMEOUT_MS);
+      }),
+    ]);
     const payload = ticket.getPayload();
 
     if (!payload || !payload.sub || !payload.email) {
@@ -72,12 +89,14 @@ export const defaultGoogleTokenVerifier: GoogleTokenVerifier = async (idToken: s
     return {
       googleId: payload.sub,
       email: payload.email.toLowerCase(),
-      name: payload.name?.trim() || payload.email.split("@")[0] || "ApplyFlow User",
+      name: payload.name?.trim() || payload.email.split("@")[0] || "Mitraa User",
       emailVerified: Boolean(payload.email_verified),
       avatarUrl: sanitizeGoogleAvatarUrl(payload.picture),
     };
   } catch (error) {
     if (error instanceof AppError) throw error;
     throw new AppError(401, "INVALID_GOOGLE_TOKEN", "Google ID token verification failed");
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 };

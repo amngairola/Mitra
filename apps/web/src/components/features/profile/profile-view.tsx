@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { ProfessionalLinksCard } from "@/components/features/profile/professional-links-card";
 import { ProfileReview } from "@/components/features/profile/profile-review";
 import { PublicPortfolioCard } from "@/components/features/profile/public-portfolio-card";
@@ -101,6 +102,7 @@ function normalizeTechList(value: string): string {
 }
 
 export function ProfileView() {
+  const { guardGuestAction } = useGuestGuard();
   const queryClient = useQueryClient();
   const profileQuery = useProfile();
   const updateProfile = useUpdateProfile();
@@ -355,6 +357,7 @@ export function ProfileView() {
   };
 
   const handleResumeSelected = async (file: File | null) => {
+    if (file && guardGuestAction("Uploading and parsing your resume")) return;
     setSelectedResumeFile(file);
     if (!file) return;
 
@@ -399,6 +402,7 @@ export function ProfileView() {
 
   // Personal Information Save
   const handleSavePersonal = async () => {
+    if (guardGuestAction("Saving personal career information")) return;
     if (nameDraft.trim().length < 2) {
       toast.error("Full name must be at least 2 characters.");
       return;
@@ -422,6 +426,7 @@ export function ProfileView() {
 
   // Professional Summary Save
   const handleSaveSummary = async () => {
+    if (guardGuestAction("Saving personal career information")) return;
     try {
       await updateProfile.mutateAsync({
         name: data.user.name,
@@ -449,6 +454,7 @@ export function ProfileView() {
   };
 
   const handleSaveSkills = async () => {
+    if (guardGuestAction("Saving personal career information")) return;
     setIsSavingSkills(true);
     try {
       const existingByLower = new Map(
@@ -487,6 +493,7 @@ export function ProfileView() {
 
   // Experience Add / Edit
   const handleAddExperience = async () => {
+    if (guardGuestAction("Saving personal career information")) return;
     if (!expDraft.company.trim() || !expDraft.designation.trim() || !expDraft.description.trim()) {
       toast.error("Role, company, and description are required.");
       return;

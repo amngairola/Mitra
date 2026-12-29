@@ -143,7 +143,7 @@ export default function PrivacyPage() {
             <ul className="list-disc space-y-1.5 pl-5">
               <li>Account authentication and strict per-user data isolation on every request.</li>
               <li>Server-side authorization on protected API routes.</li>
-              <li>Passwords hashed securely and never stored in plain text.</li>
+              <li>Google OAuth identity verification for permanent accounts and isolated temporary sessions for Guest Mode.</li>
               <li>Gmail access credentials encrypted at rest when you connect your account.</li>
               <li>Secure session cookies handled server-side and kept inaccessible to browser scripts.</li>
               <li>Environment-based secret management so server credentials are not committed to code.</li>

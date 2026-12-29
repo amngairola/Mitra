@@ -1,22 +1,47 @@
-import {
-  googleAuthRequestSchema,
-  loginRequestSchema,
-  refreshTokenRequestSchema,
-  registerRequestSchema,
-} from "@applyflow/shared";
+import { googleAuthRequestSchema, refreshTokenRequestSchema } from "@applyflow/shared";
 import { Router, type RequestHandler } from "express";
+import { createRateLimit } from "../../middleware/rateLimit.js";
 import { validateRequest } from "../../middleware/validate.js";
 import { createAuthController } from "./auth.controller.js";
-import type { AuthService } from "./auth.service.js";
+import type { AuthService, AuthSessionResult } from "./auth.service.js";
 
-export function createAuthRouter(authService: AuthService, requireAuth: RequestHandler): Router {
+export function createAuthRouter(
+  authService: AuthService,
+  requireAuth: RequestHandler,
+  createGuestSession?: () => Promise<AuthSessionResult>,
+): Router {
   const router = Router();
-  const controller = createAuthController(authService);
+  const controller = createAuthController(authService, createGuestSession);
 
-  router.post("/register", validateRequest({ body: registerRequestSchema }), controller.register);
-  router.post("/login", validateRequest({ body: loginRequestSchema }), controller.login);
-  router.post("/google", validateRequest({ body: googleAuthRequestSchema }), controller.googleSignIn);
-  router.post("/refresh", validateRequest({ body: refreshTokenRequestSchema }), controller.refresh);
+  const googleLimit = createRateLimit({
+    windowMs: 60_000,
+    maxRequests: 30,
+    keyPrefix: "auth:google",
+  });
+  const guestLimit = createRateLimit({
+    windowMs: 60_000,
+    maxRequests: 20,
+    keyPrefix: "auth:guest",
+  });
+  const refreshLimit = createRateLimit({
+    windowMs: 60_000,
+    maxRequests: 60,
+    keyPrefix: "auth:refresh",
+  });
+
+  router.post(
+    "/google",
+    googleLimit,
+    validateRequest({ body: googleAuthRequestSchema }),
+    controller.googleSignIn,
+  );
+  router.post("/guest", guestLimit, controller.guestSignIn);
+  router.post(
+    "/refresh",
+    refreshLimit,
+    validateRequest({ body: refreshTokenRequestSchema }),
+    controller.refresh,
+  );
   router.post("/logout", controller.logout);
   router.get("/me", requireAuth, controller.me);
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AuthProvider } from "./auth.schema.js";
 
 const optionalUrlSchema = z
   .string()
@@ -240,7 +241,7 @@ export interface CareerProfileResponse {
     id: string;
     name: string;
     email: string;
-    authProvider: "EMAIL" | "GOOGLE";
+    authProvider: AuthProvider;
   };
   profile: {
     id: string;

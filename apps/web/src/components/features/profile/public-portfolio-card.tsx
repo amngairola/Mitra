@@ -46,6 +46,7 @@ import {
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { TemplateMiniPreview } from "@/components/portfolio/portfolio-templates";
 import { PublicPortfolioView } from "@/components/portfolio/public-portfolio-view";
 import { SharePortfolioMenu } from "@/components/portfolio/share-portfolio-menu";
@@ -316,6 +317,7 @@ function buildDraftPortfolioDTO(
 }
 
 export function PublicPortfolioCard({ profile }: { profile: CareerProfileResponse }) {
+  const { guardGuestAction } = useGuestGuard();
   const settingsQuery = usePublicProfileSettings();
   const saveMutation = useSavePublicProfileSettings();
   const syncMutation = useSyncPublicProfile();
@@ -393,6 +395,7 @@ export function PublicPortfolioCard({ profile }: { profile: CareerProfileRespons
   );
 
   const handleSyncFromProfile = async () => {
+    if (guardGuestAction("Syncing public portfolio")) return;
     try {
       const res = await syncMutation.mutateAsync();
       setDraft(buildInitialEditor({ ...settingsQuery.data, settings: res.settings, suggestedSlug: res.settings.slug, completeness: res.completeness }));
@@ -413,6 +416,7 @@ export function PublicPortfolioCard({ profile }: { profile: CareerProfileRespons
   };
 
   const handleSave = async (): Promise<boolean> => {
+    if (guardGuestAction("Saving public portfolio settings")) return false;
     if (!localSlugValidation.success) {
       toast.error(localSlugValidation.error.issues[0]?.message ?? "Enter a valid username.");
       return false;
@@ -472,6 +476,7 @@ export function PublicPortfolioCard({ profile }: { profile: CareerProfileRespons
   };
 
   const handleTogglePublish = async () => {
+    if (guardGuestAction("Publishing your public portfolio")) return;
     if (isPublished) {
       try {
         await unpublishMutation.mutateAsync();

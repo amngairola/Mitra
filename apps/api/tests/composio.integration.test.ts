@@ -8,7 +8,7 @@ import type {
   ComposioSessionLike,
 } from "../src/modules/composio/composio.service.js";
 import type { TokenConfig } from "../src/utils/authCrypto.js";
-import { createInMemoryStores } from "./inMemoryRepositories.js";
+import { createInMemoryStores, createTestUserAuth } from "./inMemoryRepositories.js";
 
 const TOKEN_CONFIG: TokenConfig = {
   accessSecret: "composio-test-access-secret-minimum-32-chars",
@@ -361,15 +361,11 @@ describe("Composio Platform & Custom Gmail OAuth Integration", () => {
     };
   }
 
-  async function registerUser(app: ReturnType<typeof createApp>, email: string, name: string) {
-    const reg = await request(app).post("/api/auth/register").send({
-      name,
-      email,
-      password: "StrongPassword123",
-    });
+  async function registerUser(_app: ReturnType<typeof createApp>, email: string, name: string) {
+    const res = await createTestUserAuth(stores, TOKEN_CONFIG, email, name);
     return {
-      userId: reg.body.user.id as string,
-      auth: { Authorization: `Bearer ${reg.body.accessToken as string}` },
+      userId: res.userId,
+      auth: res.auth,
     };
   }
 

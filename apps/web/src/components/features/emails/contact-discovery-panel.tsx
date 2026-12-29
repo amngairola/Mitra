@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Loader2, Search, UserPlus, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,6 +31,7 @@ export function ContactDiscoveryPanel({
   jobUrl,
   onSelectRecipient,
 }: ContactDiscoveryPanelProps) {
+  const { guardGuestAction } = useGuestGuard();
   const queryClient = useQueryClient();
   const [domainInput, setDomainInput] = useState("");
   const [lastMessage, setLastMessage] = useState<string | null>(null);
@@ -105,7 +107,10 @@ export function ContactDiscoveryPanel({
               variant="outline"
               size="sm"
               disabled={discoverMutation.isPending || (!company.trim() && !domainInput.trim())}
-              onClick={() => discoverMutation.mutate()}
+              onClick={() => {
+                if (guardGuestAction("Discovering public company contacts")) return;
+                discoverMutation.mutate();
+              }}
               className="shrink-0"
             >
               {discoverMutation.isPending ? (

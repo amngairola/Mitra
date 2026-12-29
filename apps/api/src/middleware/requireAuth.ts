@@ -25,7 +25,25 @@ export function createRequireAuth(
 
     try {
       const payload = verifyAccessToken(token, tokenConfig);
-      req.authUser = { id: payload.sub, email: payload.email };
+      if (
+        payload.isGuest &&
+        typeof payload.guestExpiresAt === "number" &&
+        Date.now() >= payload.guestExpiresAt
+      ) {
+        next(
+          new AppError(
+            401,
+            "GUEST_SESSION_EXPIRED",
+            "Your guest session has expired. Continue with Google or start a new guest session.",
+          ),
+        );
+        return;
+      }
+      req.authUser = {
+        id: payload.sub,
+        email: payload.email,
+        isGuest: Boolean(payload.isGuest),
+      };
       next();
     } catch (error) {
       if (error instanceof jwt.TokenExpiredError) {

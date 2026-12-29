@@ -21,6 +21,7 @@ import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
+import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
 import { ConfirmDeleteDialog } from "@/components/shared/confirm-delete-dialog";
 import { ErrorState } from "@/components/shared/error-state";
 import { FormFieldError } from "@/components/shared/form-field-error";
@@ -70,6 +71,7 @@ export function JobDetailView({ jobId }: { jobId: string }) {
 
   const [isEditing, setIsEditing] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const { guardGuestAction } = useGuestGuard();
 
   const {
     register,
@@ -164,11 +166,25 @@ export function JobDetailView({ jobId }: { jobId: string }) {
               </a>
             </Button>
           )}
-          <Button variant="outline" size="sm" onClick={() => setIsEditing((v) => !v)}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              if (!isEditing && guardGuestAction("Editing job applications")) return;
+              setIsEditing((v) => !v);
+            }}
+          >
             {isEditing ? <X className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
             {isEditing ? "Cancel Edit" : "Edit"}
           </Button>
-          <Button variant="destructive" size="sm" onClick={() => setConfirmDeleteOpen(true)}>
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={() => {
+              if (guardGuestAction("Deleting job applications")) return;
+              setConfirmDeleteOpen(true);
+            }}
+          >
             <Trash2 className="h-3.5 w-3.5" />
             Delete
           </Button>
@@ -207,7 +223,8 @@ export function JobDetailView({ jobId }: { jobId: string }) {
             </p>
             <Select
               value={job.status}
-              onValueChange={(value) =>
+              onValueChange={(value) => {
+                if (guardGuestAction("Updating job status")) return;
                 updateStatus.mutate(
                   { id: job.id, status: value as JobStatus },
                   {
@@ -217,8 +234,8 @@ export function JobDetailView({ jobId }: { jobId: string }) {
                         err instanceof ApiClientError ? err.message : "Failed to update status.",
                       ),
                   },
-                )
-              }
+                );
+              }}
             >
               <SelectTrigger>
                 <SelectValue />

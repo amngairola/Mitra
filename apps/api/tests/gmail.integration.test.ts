@@ -13,7 +13,7 @@ import type { TokenConfig } from "../src/utils/authCrypto.js";
 import { sanitizeGoogleAvatarUrl } from "../src/utils/googleAuth.js";
 import { parseResumeText } from "../src/utils/resumeParser.js";
 import { decryptSecret } from "../src/utils/tokenEncryption.js";
-import { createInMemoryStores } from "./inMemoryRepositories.js";
+import { createInMemoryStores, createTestUserAuth } from "./inMemoryRepositories.js";
 
 const TOKEN_CONFIG: TokenConfig = {
   accessSecret: "gmail-test-access-secret-minimum-32-chars",
@@ -157,14 +157,10 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
   });
 
   async function registerUser(email: string, name: string) {
-    const res = await request(app).post("/api/auth/register").send({
-      name,
-      email,
-      password: "StrongPassword123",
-    });
+    const res = await createTestUserAuth(stores, TOKEN_CONFIG, email, name);
     return {
-      user: res.body.user as { id: string },
-      auth: { Authorization: `Bearer ${res.body.accessToken as string}` },
+      user: { id: res.user.id },
+      auth: res.auth,
     };
   }
 
@@ -198,12 +194,8 @@ describe("ApplyFlow — Gmail OAuth, Delivery, Idempotency, Resume Separation & 
       tokenConfig: TOKEN_CONFIG,
     });
 
-    const reg = await request(unconfiguredApp).post("/api/auth/register").send({
-      name: "Alice",
-      email: "unconf@example.com",
-      password: "StrongPassword123",
-    });
-    const auth = { Authorization: `Bearer ${reg.body.accessToken as string}` };
+    const reg = await createTestUserAuth(stores, TOKEN_CONFIG, "unconf@example.com", "Alice");
+    const auth = reg.auth;
 
     const status = await request(unconfiguredApp).get("/api/gmail/status").set(auth);
     expect(status.status).toBe(200);
@@ -591,12 +583,8 @@ Infrastructure: Docker, Git, CI/CD, Vercel, Render
         }),
     });
 
-    const reg = await request(outApp).post("/api/auth/register").send({
-      name: "Alice",
-      email: "ai-gmail-indep@example.com",
-      password: "StrongPassword123",
-    });
-    const aliceAuth = { Authorization: `Bearer ${reg.body.accessToken as string}` };
+    const reg = await createTestUserAuth(stores, TOKEN_CONFIG, "ai-gmail-indep@example.com", "Alice");
+    const aliceAuth = reg.auth;
 
     // Connect Alice with expired token and force invalid_grant on Gmail
     expiresAtOnExchange = new Date(Date.now() - 10_000);

@@ -53,23 +53,28 @@ function readRefreshTokenFromRequest(req: Parameters<RequestHandler>[0]): string
   return undefined;
 }
 
-export function createAuthController(authService: AuthService) {
-  const register: RequestHandler = async (req, res) => {
-    const result = await authService.register(req.body);
-    setRefreshCookie(res, result.refreshToken, result.refreshExpiresAt);
-    res.status(201).json(result.response);
-  };
-
-  const login: RequestHandler = async (req, res) => {
-    const result = await authService.login(req.body);
-    setRefreshCookie(res, result.refreshToken, result.refreshExpiresAt);
-    res.status(200).json(result.response);
-  };
-
+export function createAuthController(
+  authService: AuthService,
+  createGuestSession?: () => Promise<{
+    response: unknown;
+    refreshToken: string;
+    refreshExpiresAt: Date;
+  }>,
+) {
   const googleSignIn: RequestHandler = async (req, res) => {
     const result = await authService.authenticateWithGoogle(req.body.idToken);
     setRefreshCookie(res, result.refreshToken, result.refreshExpiresAt);
     setAvatarCookie(res, result.response.user.avatarUrl, result.refreshExpiresAt);
+    res.status(200).json(result.response);
+  };
+
+  const guestSignIn: RequestHandler = async (_req, res) => {
+    if (!createGuestSession) {
+      throw new AppError(503, "GUEST_UNAVAILABLE", "Guest mode is currently unavailable.");
+    }
+    const result = await createGuestSession();
+    clearAvatarCookie(res);
+    setRefreshCookie(res, result.refreshToken, result.refreshExpiresAt);
     res.status(200).json(result.response);
   };
 
@@ -118,5 +123,5 @@ export function createAuthController(authService: AuthService) {
     res.status(200).json({ user });
   };
 
-  return { register, login, googleSignIn, refresh, logout, me };
+  return { googleSignIn, guestSignIn, refresh, logout, me };
 }

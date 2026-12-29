@@ -5,7 +5,7 @@ import { createApp } from "../src/app.js";
 import { AppError } from "../src/utils/appError.js";
 import type { TokenConfig } from "../src/utils/authCrypto.js";
 import { assertSafePublicUrl, createSafePublicUrlFetcher } from "../src/utils/urlSafety.js";
-import { createInMemoryStores } from "./inMemoryRepositories.js";
+import { createInMemoryStores, createTestUserAuth } from "./inMemoryRepositories.js";
 
 const TEST_TOKEN_CONFIG: TokenConfig = {
   accessSecret: "phase4-access-secret-minimum-32-chars-ok",
@@ -88,14 +88,10 @@ describe("ApplyFlow Phase 4 — Jobs, Referrals, Extraction & Security", () => {
   });
 
   async function registerUser(email: string, name: string) {
-    const res = await request(app).post("/api/auth/register").send({
-      name,
-      email,
-      password: "StrongPassword123",
-    });
+    const res = await createTestUserAuth(stores, TEST_TOKEN_CONFIG, email, name);
     return {
-      user: res.body.user as { id: string; email: string },
-      auth: { Authorization: `Bearer ${res.body.accessToken as string}` },
+      user: { id: res.user.id, email: res.user.email },
+      auth: res.auth,
     };
   }
 

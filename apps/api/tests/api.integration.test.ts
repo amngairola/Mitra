@@ -5,7 +5,7 @@ import { createApp } from "../src/app.js";
 import { AppError } from "../src/utils/appError.js";
 import type { TokenConfig } from "../src/utils/authCrypto.js";
 import type { GoogleTokenVerifier } from "../src/utils/googleAuth.js";
-import { createInMemoryStores } from "./inMemoryRepositories.js";
+import { createInMemoryStores, createTestGoogleVerifier } from "./inMemoryRepositories.js";
 import { buildSampleResumePdf } from "./pdfFixture.js";
 
 const TEST_TOKEN_CONFIG: TokenConfig = {
@@ -29,6 +29,7 @@ describe("ApplyFlow Phase 3 API Integration (Stabilization)", () => {
   let savedFiles: Map<string, Buffer>;
   let deletedFiles: string[];
 
+  const fallbackGoogleVerifier = createTestGoogleVerifier();
   const mockGoogleVerifier: GoogleTokenVerifier = async (idToken) => {
     if (idToken === "valid-google-token") {
       return {
@@ -41,8 +42,8 @@ describe("ApplyFlow Phase 3 API Integration (Stabilization)", () => {
     if (idToken === "google-matching-email-user") {
       return {
         googleId: "google-sub-999",
-        email: "existing.password@example.com",
-        name: "Attacker Or Existing",
+        email: "existing.legacy@example.com",
+        name: "Legacy Account User",
         emailVerified: true,
       };
     }
@@ -62,7 +63,7 @@ describe("ApplyFlow Phase 3 API Integration (Stabilization)", () => {
         emailVerified: false,
       };
     }
-    throw new AppError(401, "INVALID_GOOGLE_TOKEN", "Google ID token verification failed");
+    return fallbackGoogleVerifier(idToken);
   };
 
   beforeEach(() => {
@@ -89,14 +90,12 @@ describe("ApplyFlow Phase 3 API Integration (Stabilization)", () => {
   });
 
   async function registerUser(
-    overrides: Partial<{ name: string; email: string; password: string }> = {},
+    overrides: Partial<{ name: string; email: string }> = {},
   ) {
-    const payload = {
-      name: overrides.name ?? "Aarav Patel",
-      email: overrides.email ?? "aarav@example.com",
-      password: overrides.password ?? "StrongPass123",
-    };
-    const res = await request(app).post("/api/auth/register").send(payload);
+    const email = (overrides.email ?? "aarav@example.com").toLowerCase();
+    const name = overrides.name ?? "Aarav Patel";
+    const idToken = `test-google|google-sub-${email}|${email}|${name}`;
+    const res = await request(app).post("/api/auth/google").send({ idToken });
     return {
       res,
       accessToken: res.body.accessToken as string,
@@ -106,10 +105,10 @@ describe("ApplyFlow Phase 3 API Integration (Stabilization)", () => {
   }
 
   describe("Authentication & Security", () => {
-    it("registers a user, hashes password with bcrypt, sets HttpOnly cookie, and hides sensitive fields", async () => {
+    it("authenticates permanent Google users, sets HttpOnly cookie, and hides internal fields", async () => {
       const { res, accessToken, refreshCookie } = await registerUser();
 
-      expect(res.status).toBe(201);
+      expect(res.status).toBe(200);
       expect(accessToken).toBeTruthy();
       expect(refreshCookie).toBeTruthy();
       const setCookie = String(res.headers["set-cookie"]?.[0] ?? "");
@@ -120,67 +119,40 @@ describe("ApplyFlow Phase 3 API Integration (Stabilization)", () => {
       expect(res.body).not.toHaveProperty("tokenHash");
       expect(res.body.user).not.toHaveProperty("passwordHash");
       expect(res.body.user).not.toHaveProperty("googleId");
-      expect(res.body.user.authProvider).toBe("EMAIL");
-
-      const stored = stores.users[0]!;
-      expect(stored.passwordHash).toBeTruthy();
-      expect(stored.passwordHash).not.toBe("StrongPass123");
-      expect(stored.passwordHash!.startsWith("$2")).toBe(true);
+      expect(res.body.user.authProvider).toBe("GOOGLE");
+      expect(stores.users[0]?.passwordHash).toBeNull();
     });
 
-    it("rejects duplicate registrations and weak passwords", async () => {
-      await registerUser({ email: "dup@example.com" });
-      const duplicate = await request(app).post("/api/auth/register").send({
-        name: "Another User",
-        email: "dup@example.com",
-        password: "StrongPass123",
+    it("removes email/password auth endpoints and supports Google Sign-In linking + conflict guards", async () => {
+      expect(
+        (
+          await request(app)
+            .post("/api/auth/register")
+            .send({ name: "Test", email: "x@example.com", password: "StrongPassword123" })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await request(app)
+            .post("/api/auth/login")
+            .send({ email: "x@example.com", password: "StrongPassword123" })
+        ).status,
+      ).toBe(404);
+
+      // 1. Legacy unlinked account with verified email gets linked safely without losing data
+      const legacy = await stores.authRepository.createUser({
+        name: "Legacy User",
+        email: "existing.legacy@example.com",
+        passwordHash: "legacy-hash",
+        authProvider: "EMAIL",
       });
-      expect(duplicate.status).toBe(409);
-
-      const weak = await request(app).post("/api/auth/register").send({
-        name: "Weak User",
-        email: "weak@example.com",
-        password: "short",
-      });
-      expect(weak.status).toBe(400);
-      expect(weak.body.error.code).toBe("VALIDATION_ERROR");
-    });
-
-    it("logs in with valid credentials and rejects invalid credentials", async () => {
-      await registerUser({ email: "login@example.com", password: "StrongPass123" });
-
-      const ok = await request(app).post("/api/auth/login").send({
-        email: "login@example.com",
-        password: "StrongPass123",
-      });
-      expect(ok.status).toBe(200);
-      expect(ok.body.accessToken).toBeTruthy();
-      expect(ok.body).not.toHaveProperty("refreshToken");
-      expect(ok.body.user).not.toHaveProperty("passwordHash");
-
-      const wrongPass = await request(app).post("/api/auth/login").send({
-        email: "login@example.com",
-        password: "WrongPassword1",
-      });
-      expect(wrongPass.status).toBe(401);
-
-      const unknown = await request(app).post("/api/auth/login").send({
-        email: "missing@example.com",
-        password: "StrongPass123",
-      });
-      expect(unknown.status).toBe(401);
-    });
-
-    it("never silently links an existing password account or conflicting googleId on Google Sign-In", async () => {
-      // 1. Existing email/password user must NOT be silently linked to Google
-      await registerUser({ email: "existing.password@example.com", password: "StrongPass123" });
-
-      const silentLinkAttempt = await request(app)
+      const linked = await request(app)
         .post("/api/auth/google")
         .send({ idToken: "google-matching-email-user" });
-      expect(silentLinkAttempt.status).toBe(409);
-      expect(silentLinkAttempt.body.error.code).toBe("ACCOUNT_EXISTS_WITH_PASSWORD");
-      expect(stores.users[0]?.googleId).toBeNull();
+      expect(linked.status).toBe(200);
+      expect(linked.body.user.id).toBe(legacy.id);
+      expect(linked.body.user.authProvider).toBe("GOOGLE");
+      expect(stores.users[0]?.googleId).toBe("google-sub-999");
 
       // 2. Valid Google-only account works and never exposes Google tokens/credentials
       const ok = await request(app)
@@ -195,11 +167,12 @@ describe("ApplyFlow Phase 3 API Integration (Stabilization)", () => {
       expect(ok.body).not.toHaveProperty("gmailToken");
       expect(ok.body).not.toHaveProperty("refreshToken");
 
-      // Calling again retrieves the existing Google account
+      // Calling again retrieves the existing Google account without creating duplicates
       const second = await request(app)
         .post("/api/auth/google")
         .send({ idToken: "valid-google-token" });
       expect(second.status).toBe(200);
+      expect(second.body.user.id).toBe(ok.body.user.id);
       expect(stores.users).toHaveLength(2);
 
       // 3. Conflicting Google sub for same email is rejected
@@ -261,11 +234,8 @@ describe("ApplyFlow Phase 3 API Integration (Stabilization)", () => {
       expect(afterRevokeAll.status).toBe(401);
 
       // DB-expired refresh token is rejected with REFRESH_TOKEN_EXPIRED
-      const freshLogin = await request(app).post("/api/auth/login").send({
-        email: user.email,
-        password: "StrongPass123",
-      });
-      const freshCookie = extractRefreshCookie(freshLogin.headers["set-cookie"]);
+      const freshLogin = await registerUser({ email: user.email, name: user.name });
+      const freshCookie = freshLogin.refreshCookie;
       const latestRecord = stores.refreshTokens[stores.refreshTokens.length - 1]!;
       latestRecord.expiresAt = new Date(Date.now() - 10_000);
 
@@ -647,10 +617,8 @@ describe("ApplyFlow Phase 3 API Integration (Stabilization)", () => {
         },
       });
 
-      const reg = await request(failingApp).post("/api/auth/register").send({
-        name: "Cleanup Tester",
-        email: "cleanup@example.com",
-        password: "StrongPass123",
+      const reg = await request(failingApp).post("/api/auth/google").send({
+        idToken: "test-google|sub-cleanup|cleanup@example.com|Cleanup Tester",
       });
 
       const pdfBuffer = buildSampleResumePdf(["Cleanup Test", "Skills", "TypeScript"]);

@@ -9,8 +9,8 @@ interface AuthShellProps {
 
 const HIGHLIGHTS = [
   "Track every application from Saved to Offer in one dark workspace",
-  "Store referral contacts with LinkedIn and email outreach drafts",
-  "Review and approve every email before sending",
+  "Match referral contacts in parallel and tailor AI outreach templates",
+  "Copy tailored emails or open directly in Gmail Compose with one click",
 ];
 
 export function AuthShell({ children }: AuthShellProps) {
@@ -52,11 +52,11 @@ export function AuthShell({ children }: AuthShellProps) {
         <div className="relative z-10 flex items-center justify-between text-xs text-zinc-500">
           <span>Mitraa</span>
           <Link
-            href="/dashboard"
+            href="/guest"
             className="inline-flex items-center gap-1.5 text-zinc-300 hover:text-primary transition-colors"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Explore Dashboard
+            Explore Guest Preview
           </Link>
         </div>
       </div>
@@ -68,10 +68,10 @@ export function AuthShell({ children }: AuthShellProps) {
             <BrandLogo />
           </div>
           <Link
-            href="/dashboard"
+            href="/guest"
             className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
           >
-            Back to dashboard
+            Preview sample workspace
           </Link>
         </div>
 

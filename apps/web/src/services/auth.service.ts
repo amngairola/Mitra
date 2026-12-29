@@ -1,18 +1,11 @@
-import type {
-  ApiErrorResponse,
-  AuthResponse,
-  LoginRequest,
-  RegisterRequest,
-} from "@applyflow/shared";
+import type { ApiErrorResponse, AuthResponse } from "@applyflow/shared";
 import { ApiClientError, apiClient } from "@/lib/api-client";
 
-export const authService = {
-  register(input: RegisterRequest): Promise<AuthResponse> {
-    return apiClient.post<AuthResponse>("/api/auth/register", input);
-  },
+const GOOGLE_EXCHANGE_CLIENT_TIMEOUT_MS = 30_000;
 
-  login(input: LoginRequest): Promise<AuthResponse> {
-    return apiClient.post<AuthResponse>("/api/auth/login", input);
+export const authService = {
+  continueAsGuest(): Promise<AuthResponse> {
+    return apiClient.post<AuthResponse>("/api/auth/guest", undefined, { skipAuth: true });
   },
 
   refresh(): Promise<AuthResponse> {
@@ -28,11 +21,29 @@ export const authService = {
    * with Express POST /api/auth/google and forwards Express's HttpOnly Set-Cookie header.
    */
   async exchangeGoogleSession(): Promise<AuthResponse> {
-    const response = await fetch("/api/auth/backend-google", {
-      method: "POST",
-      credentials: "include",
-      cache: "no-store",
-    });
+    let response: Response;
+    try {
+      response = await fetch("/api/auth/backend-google", {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        signal:
+          typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+            ? AbortSignal.timeout(GOOGLE_EXCHANGE_CLIENT_TIMEOUT_MS)
+            : undefined,
+      });
+    } catch (error) {
+      const isTimeout =
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError");
+      throw new ApiClientError(
+        isTimeout ? 504 : 503,
+        isTimeout ? "GOOGLE_EXCHANGE_TIMEOUT" : "BACKEND_UNREACHABLE",
+        isTimeout
+          ? "Sign-in took too long to complete. Please retry."
+          : "Unable to reach the Mitraa authentication server. Please retry.",
+      );
+    }
 
     if (!response.ok) {
       let errorBody: ApiErrorResponse | undefined;

@@ -263,6 +263,8 @@ export interface AuthRepository {
     isDemo?: boolean;
     planTier?: PlanTier;
   }): Promise<UserEntity>;
+  linkGoogleAccount?(userId: string, googleId: string): Promise<UserEntity>;
+  cleanupExpiredGuests?(cutoffDate: Date): Promise<number>;
   storeRefreshToken(input: {
     userId: string;
     tokenHash: string;

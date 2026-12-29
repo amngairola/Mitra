@@ -59,7 +59,7 @@ export const prismaAuthRepository: AuthRepository = {
           name: input.name,
           email: input.email.toLowerCase(),
           passwordHash: input.passwordHash,
-          authProvider: input.authProvider,
+          authProvider: input.authProvider === "GUEST" ? "EMAIL" : input.authProvider,
           googleId: input.googleId ?? null,
           isDemo: input.isDemo ?? false,
           planTier: input.planTier ?? "FREE",
@@ -78,6 +78,35 @@ export const prismaAuthRepository: AuthRepository = {
       }
       throw error;
     }
+  },
+
+  async linkGoogleAccount(userId, googleId) {
+    try {
+      return await prisma.user.update({
+        where: { id: userId },
+        data: {
+          googleId,
+          authProvider: "GOOGLE",
+          passwordHash: null,
+        },
+      });
+    } catch (error) {
+      handleUniqueViolation(error, "This Google account is already linked to another user");
+    }
+  },
+
+  async cleanupExpiredGuests(cutoffDate) {
+    const result = await prisma.user.deleteMany({
+      where: {
+        isDemo: true,
+        email: {
+          startsWith: "guest_",
+          endsWith: "@guest.mitraa.local",
+        },
+        createdAt: { lt: cutoffDate },
+      },
+    });
+    return result.count;
   },
 
   storeRefreshToken(input) {
