@@ -116,4 +116,13 @@ describe("Public Portfolio Builder (Frontend Helpers & Templates)", () => {
     expect(templatesFile).not.toContain("HF_TOKEN");
     expect(templatesFile).not.toContain("Aman Gairola");
   });
+
+  it("does not nest block-level p or ul elements inside AlertDescription in PublicPortfolioCard", () => {
+    const portfolioCard = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/features/profile/public-portfolio-card.tsx"),
+      "utf8",
+    );
+    expect(portfolioCard).not.toMatch(/<AlertDescription[^>]*>[\s\S]*?<(p|ul|div)\b/i);
+    expect(portfolioCard).toContain('<div className="text-xs space-y-1">');
+  });
 });

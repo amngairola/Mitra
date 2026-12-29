@@ -49,7 +49,7 @@ import { toast } from "sonner";
 import { TemplateMiniPreview } from "@/components/portfolio/portfolio-templates";
 import { PublicPortfolioView } from "@/components/portfolio/public-portfolio-view";
 import { SharePortfolioMenu } from "@/components/portfolio/share-portfolio-menu";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -664,7 +664,7 @@ export function PublicPortfolioCard({ profile }: { profile: CareerProfileRespons
             {completeness && completeness.missingItems.length > 0 && (
               <Alert className="border-amber-500/30 bg-amber-500/10 text-amber-100">
                 <AlertCircle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
-                <AlertDescription className="text-xs space-y-1">
+                <div className="text-xs space-y-1">
                   <p className="font-medium text-amber-100">
                     Profile completeness: {completeness.score}% — add more details below for a stronger portfolio:
                   </p>
@@ -673,7 +673,7 @@ export function PublicPortfolioCard({ profile }: { profile: CareerProfileRespons
                       <li key={item}>{item}</li>
                     ))}
                   </ul>
-                </AlertDescription>
+                </div>
               </Alert>
             )}
 
