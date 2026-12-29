@@ -5,6 +5,9 @@ import type {
   ListReferralsQuery,
   PaginatedReferralsResponse,
   ReferralContactDTO,
+  ReferralSuggestionDTO,
+  ReferralSuggestionsQuery,
+  ReferralSuggestionsResponse,
   UpdateReferralRequest,
 } from "@applyflow/shared";
 import type {
@@ -66,6 +69,23 @@ export class DuplicateReferralError extends AppError {
       notes: existing.notes,
     };
   }
+}
+
+function normalizeCompanyCore(raw: string): string {
+  return normalizeTextKey(raw)
+    .replace(/\b(pvt|private|ltd|limited|inc|incorporated|llc|llp|corp|corporation|co|technologies|technology|tech|labs|solutions|systems)\b/g, " ")
+    .replace(/[^\w\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractRoleKeywords(raw?: string): string[] {
+  if (!raw?.trim()) return [];
+  return raw
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 3 && !["and", "the", "for", "with", "role", "intern"].includes(w));
 }
 
 export class ReferralsService {
@@ -224,5 +244,89 @@ export class ReferralsService {
   async extractFromScreenshot(buffer: Buffer): Promise<ExtractedReferralData> {
     const text = await extractTextFromScreenshot(buffer, this.ocrEngine);
     return extractReferralFromText(text, "SCREENSHOT");
+  }
+
+  async suggestMatches(
+    userId: string,
+    query: ReferralSuggestionsQuery,
+  ): Promise<ReferralSuggestionsResponse> {
+    const allContacts = await this.repo.findAllForDuplicateCheck(userId);
+    const targetExact = normalizeTextKey(query.company);
+    const targetCore = normalizeCompanyCore(query.company);
+    const roleKeywords = extractRoleKeywords(query.role);
+
+    const matched: ReferralSuggestionDTO[] = [];
+
+    for (const contact of allContacts) {
+      const contactExact = normalizeTextKey(contact.company);
+      const contactCore = normalizeCompanyCore(contact.company);
+
+      const isExact = Boolean(targetExact && contactExact === targetExact);
+      const isCoreMatch = Boolean(
+        !isExact &&
+          targetCore &&
+          contactCore &&
+          (contactCore === targetCore ||
+            (contactCore.length >= 4 && targetCore.includes(contactCore)) ||
+            (targetCore.length >= 4 && contactCore.includes(targetCore))),
+      );
+
+      if (!isExact && !isCoreMatch) continue;
+
+      let score = isExact ? 120 : 65;
+      const matchReasons: string[] = [
+        isExact ? "Exact company match" : "Associated company match",
+      ];
+
+      if (contact.designation) {
+        const desLower = contact.designation.toLowerCase();
+        const overlap = roleKeywords.filter((kw) => desLower.includes(kw));
+        if (overlap.length > 0) {
+          score += 25;
+          matchReasons.push("Relevant role/department match");
+        } else if (/(recruit|talent|hr|hiring|engineering|manager|lead|founder)/i.test(desLower)) {
+          score += 15;
+          matchReasons.push("Hiring/engineering contact");
+        } else {
+          score += 5;
+        }
+      }
+
+      if (contact.email) {
+        score += 15;
+        matchReasons.push("Email available");
+      }
+      if (contact.linkedinUrl) {
+        score += 10;
+        matchReasons.push("LinkedIn profile available");
+      }
+      if (contact.notes?.trim()) {
+        score += 10;
+        matchReasons.push("Saved referral context");
+      }
+
+      matched.push({
+        id: contact.id,
+        name: contact.name,
+        company: contact.company,
+        designation: contact.designation,
+        email: contact.email,
+        linkedinUrl: contact.linkedinUrl,
+        notes: contact.notes,
+        sourceType: contact.sourceType,
+        matchType: isExact ? "exact_company" : "company_match",
+        matchReasons,
+        score,
+      });
+    }
+
+    matched.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+    const limited = matched.slice(0, query.limit);
+
+    return {
+      company: query.company.trim(),
+      suggestions: limited,
+      total: matched.length,
+    };
   }
 }

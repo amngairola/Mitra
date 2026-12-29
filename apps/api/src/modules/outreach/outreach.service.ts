@@ -24,6 +24,7 @@ import type {
   ReferralsRepository,
 } from "../../repositories/contracts.js";
 import { AppError } from "../../utils/appError.js";
+import { extractJobDetailsFromText } from "../../utils/jobExtractor.js";
 import { EmailGenerationService } from "../ai/emailGenerationService.js";
 import { GeminiEmailFallback } from "../ai/geminiEmailFallback.js";
 import { HuggingFaceEmailModel } from "../ai/huggingFaceEmailModel.js";
@@ -488,6 +489,14 @@ export class OutreachService {
     });
 
     const primary = finalState.alternatives[0];
+    const jobRecruiterEmail = finalState.job
+      ? extractJobDetailsFromText(
+          finalState.job.description,
+          finalState.job.jobUrl ?? "",
+        ).recruiterContact?.email?.trim().toLowerCase()
+      : undefined;
+    const resolvedRecipientEmail =
+      finalState.contact?.email?.trim().toLowerCase() || jobRecruiterEmail || null;
 
     return {
       channel: input.channel,
@@ -502,6 +511,9 @@ export class OutreachService {
       requestId,
       subject: primary?.subject ?? null,
       body: primary?.body ?? "",
+      recipientEmail: resolvedRecipientEmail,
+      ccEmails: [],
+      bccEmails: [],
       alternatives: finalState.alternatives,
       includedFacts: finalState.includedFacts,
       omittedFacts: finalState.omittedFacts,

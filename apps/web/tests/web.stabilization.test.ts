@@ -516,8 +516,8 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
     expect(settingsSrc).not.toContain("configErrors");
     expect(settingsSrc).not.toContain("refresh session cookie");
     expect(settingsSrc).not.toContain("OAuth credentials");
-    expect(settingsSrc).toContain("Not connected");
-    expect(settingsSrc).toContain("Connected account:");
+    expect(settingsSrc).not.toContain("useGmailStatus");
+    expect(settingsSrc).toContain("No OAuth required");
 
     const loginSrc = read("../src/components/features/auth/login-form.tsx");
     const registerSrc = read("../src/components/features/auth/register-form.tsx");
@@ -532,12 +532,11 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
 
     const outreachSrc = read("../src/components/features/outreach/outreach-workspace.tsx");
     const emailComposerSrc = read("../src/components/features/emails/email-composer.tsx");
-    const approvalSrc = read("../src/components/features/emails/email-approval-dialog.tsx");
     expect(outreachSrc).not.toContain("Draft ID:");
     expect(emailComposerSrc).not.toContain("Draft ID:");
-    expect(approvalSrc).not.toContain("Gmail API");
     expect(outreachSrc).toContain("useGenerateOutreach");
-    expect(outreachSrc).toContain("EmailApprovalDialog");
+    expect(outreachSrc).toContain("Open in Gmail");
+    expect(outreachSrc).not.toContain("EmailApprovalDialog");
     expect(outreachSrc).toContain("Standard referral request");
     expect(outreachSrc).toContain("Short referral request");
     expect(outreachSrc).toContain("Project-focused");
@@ -574,7 +573,8 @@ describe("Web BFF, Auth Lifecycle, Activity & Production Hygiene", () => {
     expect(composerSrc).toContain("Follow-up after application");
     expect(composerSrc).toContain("Follow-up after assessment");
     expect(composerSrc).toContain("useGenerateOutreach");
-    expect(composerSrc).toContain("EmailApprovalDialog");
+    expect(composerSrc).toContain("Open in Gmail");
+    expect(composerSrc).not.toContain("EmailApprovalDialog");
 
     const addJobSrc = read("../src/components/features/jobs/add-job-dialog.tsx");
     const addRefSrc = read("../src/components/features/referrals/add-referral-dialog.tsx");

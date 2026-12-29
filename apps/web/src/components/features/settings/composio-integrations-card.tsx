@@ -7,9 +7,7 @@ import {
   ExternalLink,
   Loader2,
   Play,
-  RefreshCw,
   Search,
-  Unplug,
 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -21,11 +19,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  useComposioGmailStatus,
   useComposioStatus,
-  useConnectComposioGmail,
   useConnectComposioToolkit,
-  useDisconnectComposioGmail,
   useExecuteComposioTool,
   useSearchComposioTools,
 } from "@/hooks/use-composio";
@@ -33,10 +28,7 @@ import { ApiClientError } from "@/lib/api-client";
 
 export function ComposioIntegrationsCard() {
   const statusQuery = useComposioStatus();
-  const gmailStatusQuery = useComposioGmailStatus();
   const connectToolkit = useConnectComposioToolkit();
-  const connectGmail = useConnectComposioGmail();
-  const disconnectGmail = useDisconnectComposioGmail();
   const searchTools = useSearchComposioTools();
   const executeTool = useExecuteComposioTool();
 
@@ -51,32 +43,26 @@ export function ComposioIntegrationsCard() {
   const handleConnect = async (slug: string) => {
     const clean = slug.trim().toLowerCase();
     if (!clean) return;
+    if (clean === "gmail") {
+      toast.info("Gmail connectivity is disabled. Use Open in Gmail in the Email Composer instead.");
+      return;
+    }
     setConnectingSlug(clean);
     try {
       const callbackUrl =
         typeof window !== "undefined"
           ? `${window.location.origin}/settings?composio=connected&toolkit=${encodeURIComponent(clean)}`
           : undefined;
-      if (clean === "gmail") {
-        const res = await connectGmail.mutateAsync({ callbackUrl });
-        const targetUrl = res.authorizationUrl ?? res.redirectUrl;
-        if (targetUrl) {
-          window.location.href = targetUrl;
-          return;
-        }
-      } else {
-        const res = await connectToolkit.mutateAsync({
-          toolkit: clean,
-          callbackUrl,
-        });
-        if (res.redirectUrl) {
-          window.location.href = res.redirectUrl;
-          return;
-        }
+      const res = await connectToolkit.mutateAsync({
+        toolkit: clean,
+        callbackUrl,
+      });
+      if (res.redirectUrl) {
+        window.location.href = res.redirectUrl;
+        return;
       }
       toast.success(`${clean} is already connected.`);
       void statusQuery.refetch();
-      void gmailStatusQuery.refetch();
     } catch (error) {
       toast.error(
         error instanceof ApiClientError ? error.message : `Could not connect ${clean}.`,
@@ -90,7 +76,7 @@ export function ComposioIntegrationsCard() {
     if (!searchQuery.trim()) return;
     try {
       const connectedSlugs = (statusQuery.data?.toolkits ?? [])
-        .filter((t) => t.connected)
+        .filter((t) => t.connected && t.slug.toLowerCase() !== "gmail")
         .map((t) => t.slug);
       const res = await searchTools.mutateAsync({
         query: searchQuery.trim(),
@@ -114,6 +100,10 @@ export function ComposioIntegrationsCard() {
     const slug = selectedToolSlug.trim();
     if (!slug) {
       toast.error("Select or enter a discovered tool slug first.");
+      return;
+    }
+    if (slug.toUpperCase().startsWith("GMAIL_")) {
+      toast.info("Gmail automation tools are disabled in V1.");
       return;
     }
     let parsedArgs: Record<string, unknown> = {};
@@ -146,7 +136,9 @@ export function ComposioIntegrationsCard() {
   };
 
   const configured = statusQuery.data?.configured ?? false;
-  const toolkits = statusQuery.data?.toolkits ?? [];
+  const toolkits = (statusQuery.data?.toolkits ?? []).filter(
+    (tk) => tk.slug.toLowerCase() !== "gmail",
+  );
 
   return (
     <Card>
@@ -186,84 +178,44 @@ export function ComposioIntegrationsCard() {
         ) : (
           <>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {toolkits.map((tk) => {
-                const isGmail = tk.slug.toLowerCase() === "gmail";
-                const gmailState = isGmail ? gmailStatusQuery.data : undefined;
-                const isConnected = isGmail
-                  ? Boolean(gmailState?.connected)
-                  : tk.connected;
-                const needsReconnect = isGmail && Boolean(gmailState?.needsReconnect);
-                const gmailMisconfigured = isGmail && gmailState && !gmailState.authConfigValid;
-
-                return (
-                  <div
-                    key={tk.slug}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-border bg-[#111114] px-3.5 py-2.5"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-foreground">{tk.name}</p>
-                      <p className="text-[11px] text-muted-foreground">
-                        {gmailMisconfigured
-                          ? "Custom OAuth config needed"
-                          : needsReconnect
-                            ? "Reconnect required"
-                            : isConnected
-                              ? gmailState?.connectedEmail || "Connected"
-                              : tk.isNoAuth
-                                ? "No auth required"
-                                : "Not connected"}
-                      </p>
-                    </div>
-                    {isConnected && !needsReconnect ? (
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Badge variant="success">
-                          <CheckCircle2 className="h-3 w-3" />
-                          Active
-                        </Badge>
-                        {isGmail && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2 text-xs text-muted-foreground"
-                            disabled={disconnectGmail.isPending}
-                            onClick={() =>
-                              disconnectGmail.mutate(undefined, {
-                                onSuccess: () => toast.success("Composio Gmail disconnected."),
-                                onError: (err) =>
-                                  toast.error(
-                                    err instanceof ApiClientError
-                                      ? err.message
-                                      : "Could not disconnect Gmail.",
-                                  ),
-                              })
-                            }
-                            title="Disconnect Gmail"
-                          >
-                            <Unplug className="h-3 w-3" />
-                          </Button>
-                        )}
-                      </div>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 shrink-0 text-xs"
-                        disabled={connectingSlug === tk.slug || Boolean(gmailMisconfigured)}
-                        onClick={() => void handleConnect(tk.slug)}
-                      >
-                        {connectingSlug === tk.slug ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : needsReconnect ? (
-                          <RefreshCw className="h-3 w-3" />
-                        ) : (
-                          <ExternalLink className="h-3 w-3" />
-                        )}
-                        {needsReconnect ? "Reconnect" : "Connect"}
-                      </Button>
-                    )}
+              {toolkits.map((tk) => (
+                <div
+                  key={tk.slug}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border bg-[#111114] px-3.5 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-foreground">{tk.name}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {tk.connected
+                        ? "Connected"
+                        : tk.isNoAuth
+                          ? "No auth required"
+                          : "Not connected"}
+                    </p>
                   </div>
-                );
-              })}
+                  {tk.connected ? (
+                    <Badge variant="success" className="shrink-0">
+                      <CheckCircle2 className="h-3 w-3" />
+                      Active
+                    </Badge>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 shrink-0 text-xs"
+                      disabled={connectingSlug === tk.slug}
+                      onClick={() => void handleConnect(tk.slug)}
+                    >
+                      {connectingSlug === tk.slug ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <ExternalLink className="h-3 w-3" />
+                      )}
+                      Connect
+                    </Button>
+                  )}
+                </div>
+              ))}
             </div>
 
             <div className="flex flex-wrap items-end gap-2">

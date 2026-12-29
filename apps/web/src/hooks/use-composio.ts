@@ -11,7 +11,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/query-keys";
 import { composioService } from "@/services/composio.service";
 
-const FEATURED_TOOLKITS = ["github", "googlecalendar", "notion", "slack", "linear", "gmail"];
+const FEATURED_TOOLKITS = ["github", "googlecalendar", "notion", "slack", "linear"];
 
 export function useComposioStatus() {
   return useQuery({

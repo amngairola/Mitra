@@ -3,6 +3,7 @@ import type {
   ExtractedReferralData,
   PaginatedReferralsResponse,
   ReferralContactDTO,
+  ReferralSuggestionsResponse,
   UpdateReferralRequest,
 } from "@applyflow/shared";
 import { apiClient } from "@/lib/api-client";
@@ -32,6 +33,21 @@ export const referralsService = {
     return apiClient.get<PaginatedReferralsResponse>(`/api/referrals${buildQueryString(params)}`, {
       signal,
     });
+  },
+
+  suggest(
+    params: { company: string; role?: string; jobId?: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<ReferralSuggestionsResponse> {
+    const qs = new URLSearchParams();
+    qs.set("company", params.company.trim());
+    if (params.role?.trim()) qs.set("role", params.role.trim());
+    if (params.jobId?.trim()) qs.set("jobId", params.jobId.trim());
+    if (params.limit) qs.set("limit", String(params.limit));
+    return apiClient.get<ReferralSuggestionsResponse>(
+      `/api/referrals/suggestions?${qs.toString()}`,
+      { signal },
+    );
   },
 
   async getById(id: string, signal?: AbortSignal): Promise<ReferralContactDTO> {

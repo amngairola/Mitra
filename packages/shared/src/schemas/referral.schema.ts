@@ -120,3 +120,33 @@ export interface DuplicateReferralConflictPayload {
     >;
   };
 }
+
+export const referralSuggestionsQuerySchema = z.object({
+  company: z.string().trim().min(1, "Company name is required").max(160),
+  role: z.string().trim().max(200).optional(),
+  jobId: z.string().trim().max(128).optional(),
+  limit: z.coerce.number().int().min(1).max(25).default(15),
+});
+export type ReferralSuggestionsQuery = z.infer<typeof referralSuggestionsQuerySchema>;
+
+export type ReferralSuggestionMatchType = "exact_company" | "company_match";
+
+export interface ReferralSuggestionDTO {
+  id: string;
+  name: string;
+  company: string;
+  designation: string | null;
+  email: string | null;
+  linkedinUrl: string | null;
+  notes: string | null;
+  sourceType: ReferralSourceType;
+  matchType: ReferralSuggestionMatchType;
+  matchReasons: string[];
+  score: number;
+}
+
+export interface ReferralSuggestionsResponse {
+  company: string;
+  suggestions: ReferralSuggestionDTO[];
+  total: number;
+}

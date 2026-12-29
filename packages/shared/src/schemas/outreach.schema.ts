@@ -198,6 +198,9 @@ export interface GenerateOutreachResponse {
   requestId: string;
   subject: string | null;
   body: string;
+  recipientEmail: string | null;
+  ccEmails: string[];
+  bccEmails: string[];
   alternatives: OutreachAlternativeDTO[];
   includedFacts: string[];
   omittedFacts: string[];

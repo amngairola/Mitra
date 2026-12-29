@@ -3,6 +3,7 @@ import {
   extractReferralTextSchema,
   idParamSchema,
   listReferralsQuerySchema,
+  referralSuggestionsQuerySchema,
   updateReferralSchema,
 } from "@applyflow/shared";
 import { Router, type RequestHandler } from "express";
@@ -32,9 +33,14 @@ export function createReferralsRouter(
     controller.extractScreenshot,
   );
 
-  // CRUD
+  // CRUD & Suggestions
   router.post("/", validateRequest({ body: createReferralSchema }), controller.create);
   router.get("/", validateRequest({ query: listReferralsQuerySchema }), controller.list);
+  router.get(
+    "/suggestions",
+    validateRequest({ query: referralSuggestionsQuerySchema }),
+    controller.suggestions,
+  );
   router.get("/:id", validateRequest({ params: idParamSchema }), controller.getById);
   router.put(
     "/:id",

@@ -11,15 +11,12 @@ import type {
 import {
   AlertCircle,
   Check,
-  CheckCircle2,
   Copy,
-  FileEdit,
-  Link2,
+  ExternalLink,
   Linkedin,
   Loader2,
   Mail,
   RefreshCw,
-  Send,
   Sparkles,
   Users,
 } from "lucide-react";
@@ -27,7 +24,6 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { EmailApprovalDialog } from "@/components/features/emails/email-approval-dialog";
 import {
   EmailProviderBadge,
   mapOutreachToneToTemplateTone,
@@ -55,12 +51,17 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
-import { useCreateGmailDraft, useGmailStatus, useSendGmailEmail } from "@/hooks/use-gmail";
 import { useJobs } from "@/hooks/use-jobs";
 import { useGenerateOutreach } from "@/hooks/use-outreach";
 import { useProfile } from "@/hooks/use-profile";
 import { useReferrals } from "@/hooks/use-referrals";
 import { ApiClientError } from "@/lib/api-client";
+import {
+  buildGmailComposeUrl,
+  formatCompleteEmailForCopy,
+  getSafeLinkedInProfileUrl,
+  getUserSavedLinkedInUrl,
+} from "@/lib/compose-helpers";
 import { buildLinkedInMessageTemplate, buildReferralEmailTemplate } from "@/lib/email-templates";
 import { getInitials } from "@/lib/format";
 import type { EmailTone } from "@/types";
@@ -78,13 +79,6 @@ const LINKEDIN_MODES: ReadonlyArray<{ value: LinkedInOutreachMode; label: string
   { value: "follow_up_no_response", label: "Follow-up after no response" },
 ];
 
-function createIdempotencyKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `outreach-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
 function countWords(text: string): number {
   return text.trim() ? text.trim().split(/\s+/).length : 0;
 }
@@ -94,20 +88,13 @@ export function OutreachWorkspace() {
   const referralsQuery = useReferrals();
   const jobsQuery = useJobs();
   const profileQuery = useProfile();
-  const gmailStatusQuery = useGmailStatus();
-  const createGmailDraft = useCreateGmailDraft();
-  const sendGmailEmail = useSendGmailEmail();
   const generateOutreach = useGenerateOutreach();
   const { copiedKey, copy } = useCopyToClipboard();
 
   const contacts = referralsQuery.data?.referrals ?? [];
   const jobs = jobsQuery.data?.jobs ?? [];
   const candidateName = profileQuery.data?.user.name ?? "";
-  const isGmailNeedsReconnect = Boolean(
-    gmailStatusQuery.data?.connected && gmailStatusQuery.data?.needsReconnect,
-  );
-  const isGmailConnected = Boolean(gmailStatusQuery.data?.connected && !isGmailNeedsReconnect);
-  const gmailEmail = gmailStatusQuery.data?.gmailEmail ?? null;
+  const userLinkedInUrl = getUserSavedLinkedInUrl(profileQuery.data?.links ?? []);
 
   const [selectedContactId, setSelectedContactId] = useState<string>(
     searchParams.get("contactId") ?? "",
@@ -134,18 +121,7 @@ export function OutreachWorkspace() {
   const [emailSubject, setEmailSubject] = useState("");
   const [emailBody, setEmailBody] = useState("");
   const [aiFeedback, setAiFeedback] = useState<string | null>(null);
-  const [approvalOpen, setApprovalOpen] = useState(false);
-  const [deliveryFeedback, setDeliveryFeedback] = useState<{
-    variant: "success" | "destructive";
-    title: string;
-    message: string;
-    retryDraft?: boolean;
-  } | null>(null);
-  const sendKeyRef = useRef<string>(createIdempotencyKey());
-  const draftKeyRef = useRef<{ signature: string; key: string }>({
-    signature: "",
-    key: createIdempotencyKey(),
-  });
+  const [gmailUrlWarning, setGmailUrlWarning] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedContactId && contacts.length > 0 && contacts[0]) {
@@ -174,6 +150,7 @@ export function OutreachWorkspace() {
     setEmailAlternatives([]);
     setSelectedAltId(null);
     setAiFeedback(null);
+    setGmailUrlWarning(null);
     setLinkedinText(
       buildLinkedInMessageTemplate({
         contact: selectedContact,
@@ -230,6 +207,7 @@ export function OutreachWorkspace() {
     if (!selectedContact) return;
     const isRefinement = action !== "generate";
     setAiFeedback(null);
+    setGmailUrlWarning(null);
     setPendingOverwrite(null);
     setActiveAction(action);
     try {
@@ -313,6 +291,7 @@ export function OutreachWorkspace() {
         setLinkedinText(alt.body);
       }
       setHasManualEdits(false);
+      setGmailUrlWarning(null);
     };
     if (hasManualEdits) {
       setPendingOverwrite({
@@ -329,115 +308,21 @@ export function OutreachWorkspace() {
     await copy(linkedinText, "linkedin", "LinkedIn message copied to clipboard");
   };
 
-  const handleSaveDraft = async () => {
-    if (!selectedContact?.email) {
-      toast.error("This referral contact does not have an email address saved.");
-      return;
-    }
-    if (!isGmailConnected) {
-      toast.error("Connect your Gmail account in Settings before saving a Gmail draft.");
-      return;
-    }
-    setDeliveryFeedback(null);
-    const sig = JSON.stringify({
-      to: selectedContact.email,
+  const handleOpenInGmail = () => {
+    setGmailUrlWarning(null);
+    const built = buildGmailComposeUrl({
+      to: selectedContact?.email ?? "",
       subject: emailSubject,
       body: emailBody,
     });
-    if (draftKeyRef.current.signature !== sig) {
-      draftKeyRef.current = { signature: sig, key: createIdempotencyKey() };
-    }
-    try {
-      const result = await createGmailDraft.mutateAsync({
-        to: selectedContact.email,
-        subject: emailSubject,
-        body: emailBody,
-        idempotencyKey: draftKeyRef.current.key,
-      });
-      draftKeyRef.current = { signature: "", key: createIdempotencyKey() };
-      setDeliveryFeedback({
-        variant: "success",
-        title: result.deduplicated ? "Draft already saved to Gmail" : "Draft saved to Gmail",
-        message: `Draft saved in ${result.gmailEmail}.`,
-      });
-      toast.success(
-        result.deduplicated ? "Existing Gmail draft confirmed." : "Draft saved to Gmail.",
-      );
-    } catch (error) {
-      const baseMessage =
-        error instanceof ApiClientError ? error.message : "Failed to save draft to Gmail.";
-      const message =
-        error instanceof ApiClientError && error.requestId
-          ? `${baseMessage} (Ref: ${error.requestId})`
-          : baseMessage;
-      const recoverable =
-        error instanceof ApiClientError &&
-        (error.status >= 500 ||
-          error.status === 429 ||
-          error.code === "GMAIL_TEMPORARILY_UNAVAILABLE" ||
-          error.code === "GMAIL_DRAFT_STATUS_UNKNOWN");
-      setDeliveryFeedback({
-        variant: "destructive",
-        title: "Could not save Gmail draft",
-        message,
-        retryDraft: recoverable,
-      });
-      toast.error(message);
-      if (
-        error instanceof ApiClientError &&
-        (error.code === "GMAIL_RECONNECT_REQUIRED" || error.code === "GMAIL_MISSING_SCOPE")
-      ) {
-        void gmailStatusQuery.refetch();
-      }
-    }
-  };
-
-  const handleRequestSend = () => {
-    if (!selectedContact?.email) {
-      toast.error("This referral contact does not have an email address saved.");
+    if (built.tooLong) {
+      const msg =
+        "This email is too long to prefill in a Gmail Compose URL. Use the Copy buttons below and paste the content directly into Gmail.";
+      setGmailUrlWarning(msg);
+      toast.info(msg);
       return;
     }
-    if (!isGmailConnected) {
-      toast.error("Connect your Gmail account in Settings before sending emails.");
-      return;
-    }
-    sendKeyRef.current = createIdempotencyKey();
-    setApprovalOpen(true);
-  };
-
-  const handleConfirmSend = async () => {
-    if (!selectedContact?.email) return;
-    setDeliveryFeedback(null);
-    try {
-      const result = await sendGmailEmail.mutateAsync({
-        to: selectedContact.email,
-        subject: emailSubject,
-        body: emailBody,
-        idempotencyKey: sendKeyRef.current,
-      });
-      setApprovalOpen(false);
-      setDeliveryFeedback({
-        variant: "success",
-        title: "Email sent",
-        message: `Sent from ${result.gmailEmail} to ${selectedContact.email}.`,
-      });
-      toast.success("Email sent successfully.");
-    } catch (error) {
-      const message =
-        error instanceof ApiClientError ? error.message : "Email could not be sent via Gmail.";
-      setDeliveryFeedback({
-        variant: "destructive",
-        title: "Email sending failed",
-        message,
-      });
-      toast.error(message);
-      if (
-        error instanceof ApiClientError &&
-        (error.code === "GMAIL_RECONNECT_REQUIRED" || error.code === "GMAIL_MISSING_SCOPE")
-      ) {
-        void gmailStatusQuery.refetch();
-      }
-    }
+    window.open(built.url, "_blank", "noopener,noreferrer");
   };
 
   if (referralsQuery.isLoading) {
@@ -484,79 +369,16 @@ export function OutreachWorkspace() {
   }
 
   const recipientEmail = selectedContact?.email ?? "";
+  const contactLinkedInUrl = getSafeLinkedInProfileUrl(selectedContact?.linkedinUrl);
+  const canUseLinkedInActions = Boolean(userLinkedInUrl && contactLinkedInUrl);
   const isGenerating = generateOutreach.isPending;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Referral Outreach"
-        description="Draft concise LinkedIn messages or personalized referral emails using your saved profile and contact details."
+        description="Generate personalized LinkedIn notes or referral emails, edit and copy them, or open directly in Gmail Compose."
       />
-
-      {!gmailStatusQuery.isLoading && !isGmailConnected && (
-        <Alert className="border-amber-500/35 bg-amber-500/10 text-amber-100">
-          <Mail className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
-          <div className="flex flex-1 flex-wrap items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <AlertTitle className="text-amber-100">
-                {isGmailNeedsReconnect ? "Gmail reconnection required" : "Gmail not connected"}
-              </AlertTitle>
-              <AlertDescription className="text-amber-200/90">
-                {isGmailNeedsReconnect
-                  ? gmailStatusQuery.data?.reconnectReason ||
-                    "Your Gmail authorization has expired or been revoked. Please reconnect Gmail in Settings."
-                  : "Connect Gmail in Settings to save referral drafts or send approved emails. LinkedIn messages remain ready to copy."}
-              </AlertDescription>
-            </div>
-            <Button size="sm" asChild>
-              <Link href="/settings?returnTo=/outreach">
-                <Link2 className="h-3.5 w-3.5" />
-                {isGmailNeedsReconnect ? "Reconnect Gmail" : "Connect Gmail"}
-              </Link>
-            </Button>
-          </div>
-        </Alert>
-      )}
-
-      {deliveryFeedback && (
-        <Alert
-          variant={deliveryFeedback.variant === "destructive" ? "destructive" : "default"}
-          className={
-            deliveryFeedback.variant === "success"
-              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-100"
-              : undefined
-          }
-        >
-          {deliveryFeedback.variant === "destructive" ? (
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400" />
-          )}
-          <div className="flex flex-1 flex-wrap items-center justify-between gap-3">
-            <div>
-              <AlertTitle>{deliveryFeedback.title}</AlertTitle>
-              <AlertDescription>{deliveryFeedback.message}</AlertDescription>
-            </div>
-            {deliveryFeedback.retryDraft && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 text-xs"
-                disabled={createGmailDraft.isPending}
-                onClick={() => void handleSaveDraft()}
-              >
-                {createGmailDraft.isPending ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
-                )}
-                Retry Save Draft
-              </Button>
-            )}
-          </div>
-        </Alert>
-      )}
 
       <div className="grid gap-6 xl:grid-cols-3">
         <Card className="h-fit">
@@ -656,8 +478,8 @@ export function OutreachWorkspace() {
           <CardHeader>
             <CardTitle>Outreach Workspace</CardTitle>
             <CardDescription>
-              Generate tailored suggestions, pick and edit your favorite, then copy for LinkedIn or
-              send via Gmail after review.
+              Generate tailored suggestions, edit them, copy fields, or open Gmail Compose / LinkedIn
+              to send manually.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -812,19 +634,44 @@ export function OutreachWorkspace() {
                   }}
                   className="leading-relaxed"
                 />
+
+                {!userLinkedInUrl && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Save your LinkedIn profile URL in{" "}
+                    <Link href="/profile" className="text-primary hover:underline">
+                      Career Profile → Links
+                    </Link>{" "}
+                    to enable direct profile shortcuts alongside your contacts.
+                  </p>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <Button type="button" variant="outline" onClick={loadStarterLinkedIn}>
                     <RefreshCw className="h-4 w-4 text-primary" />
                     Load Template
                   </Button>
-                  <Button type="button" onClick={handleCopyLinkedIn}>
-                    {copiedKey === "linkedin" ? (
-                      <Check className="h-4 w-4" />
-                    ) : (
-                      <Copy className="h-4 w-4" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canUseLinkedInActions && contactLinkedInUrl && (
+                      <Button type="button" variant="outline" asChild>
+                        <a
+                          href={contactLinkedInUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <ExternalLink className="h-4 w-4" />
+                          Open LinkedIn Profile
+                        </a>
+                      </Button>
                     )}
-                    {copiedKey === "linkedin" ? "Copied!" : "Copy LinkedIn Message"}
-                  </Button>
+                    <Button type="button" onClick={handleCopyLinkedIn}>
+                      {copiedKey === "linkedin" ? (
+                        <Check className="h-4 w-4" />
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
+                      {copiedKey === "linkedin" ? "Copied!" : "Copy LinkedIn Message"}
+                    </Button>
+                  </div>
                 </div>
               </TabsContent>
 
@@ -927,6 +774,7 @@ export function OutreachWorkspace() {
                       onChange={(event) => {
                         setEmailSubject(event.target.value);
                         setHasManualEdits(true);
+                        setGmailUrlWarning(null);
                       }}
                     />
                   </div>
@@ -946,53 +794,83 @@ export function OutreachWorkspace() {
                     onChange={(event) => {
                       setEmailBody(event.target.value);
                       setHasManualEdits(true);
+                      setGmailUrlWarning(null);
                     }}
                     className="font-mono text-[13px] leading-relaxed"
                   />
                 </div>
+
+                {gmailUrlWarning && (
+                  <Alert className="border-amber-500/35 bg-amber-500/10 text-amber-100">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+                    <AlertTitle className="text-amber-100">Gmail URL limit reached</AlertTitle>
+                    <AlertDescription className="text-amber-200/90">
+                      {gmailUrlWarning}
+                    </AlertDescription>
+                  </Alert>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <Button type="button" variant="outline" onClick={loadStarterEmail}>
                     <RefreshCw className="h-4 w-4 text-primary" />
                     Load Template
                   </Button>
-                  <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {recipientEmail && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void copy(recipientEmail, "outreach-to", "Recipient email copied")}
+                      >
+                        {copiedKey === "outreach-to" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                        Copy Recipient
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="outline"
-                      onClick={handleSaveDraft}
-                      disabled={
-                        !isGmailConnected ||
-                        !recipientEmail ||
-                        createGmailDraft.isPending ||
-                        sendGmailEmail.isPending
-                      }
+                      size="sm"
+                      onClick={() => void copy(emailSubject, "outreach-subject", "Subject copied")}
                     >
-                      {createGmailDraft.isPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <FileEdit className="h-4 w-4" />
-                      )}
-                      Save Gmail Draft
+                      {copiedKey === "outreach-subject" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      Copy Subject
                     </Button>
                     <Button
                       type="button"
-                      onClick={handleRequestSend}
-                      disabled={
-                        !isGmailConnected ||
-                        !recipientEmail ||
-                        sendGmailEmail.isPending ||
-                        createGmailDraft.isPending ||
-                        !emailSubject.trim() ||
-                        !emailBody.trim()
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void copy(emailBody, "outreach-body", "Email body copied")}
+                    >
+                      {copiedKey === "outreach-body" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      Copy Body
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void copy(
+                          formatCompleteEmailForCopy({
+                            to: recipientEmail,
+                            subject: emailSubject,
+                            body: emailBody,
+                          }),
+                          "outreach-complete",
+                          "Complete email copied",
+                        )
                       }
                     >
-                      {sendGmailEmail.isPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Send className="h-4 w-4" />
-                      )}
-                      Send Email
+                      {copiedKey === "outreach-complete" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      Copy Complete Email
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={handleOpenInGmail}
+                      disabled={!emailSubject.trim() && !emailBody.trim()}
+                    >
+                      <ExternalLink className="h-4 w-4" />
+                      Open in Gmail
                     </Button>
                   </div>
                 </div>
@@ -1001,17 +879,6 @@ export function OutreachWorkspace() {
           </CardContent>
         </Card>
       </div>
-
-      <EmailApprovalDialog
-        open={approvalOpen}
-        onOpenChange={setApprovalOpen}
-        senderEmail={gmailEmail}
-        recipientEmail={recipientEmail}
-        subject={emailSubject}
-        body={emailBody}
-        isSubmitting={sendGmailEmail.isPending}
-        onConfirm={handleConfirmSend}
-      />
     </div>
   );
 }

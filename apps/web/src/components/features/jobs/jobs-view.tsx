@@ -7,7 +7,6 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { JobCard } from "@/components/features/jobs/job-card";
-import { JobEmailHistoryDialog } from "@/components/features/jobs/job-email-history-dialog";
 import { JobFiltersBar, type JobsFilterState } from "@/components/features/jobs/job-filters";
 import { JobTable } from "@/components/features/jobs/job-table";
 import { ConfirmDeleteDialog } from "@/components/shared/confirm-delete-dialog";
@@ -42,7 +41,6 @@ export function JobsView() {
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const [dialogOpen, setDialogOpen] = useState(searchParams.get("add") === "1");
   const [jobToDelete, setJobToDelete] = useState<JobDTO | null>(null);
-  const [historyJob, setHistoryJob] = useState<JobDTO | null>(null);
 
   useEffect(() => {
     if (searchParams.get("add") === "1") {
@@ -167,7 +165,6 @@ export function JobsView() {
                   job={job}
                   onStatusChange={handleStatusChange}
                   onDeleteRequest={setJobToDelete}
-                  onViewEmailHistory={setHistoryJob}
                 />
               ))}
             </div>
@@ -218,12 +215,6 @@ export function JobsView() {
         description={`This will permanently remove "${jobToDelete?.role ?? ""}" at ${jobToDelete?.company ?? ""}.`}
         isDeleting={deleteJob.isPending}
         onConfirm={handleConfirmDelete}
-      />
-
-      <JobEmailHistoryDialog
-        job={historyJob}
-        open={Boolean(historyJob)}
-        onOpenChange={(open) => !open && setHistoryJob(null)}
       />
     </div>
   );

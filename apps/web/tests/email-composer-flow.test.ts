@@ -186,12 +186,15 @@ describe("Email Composer State Machine & Auto-Population", () => {
     expect(composer).toContain("{showEditor && (");
     expect(composer).toContain("Keep editing");
     expect(composer).toContain("Replace edits");
-    expect(composer).toContain("EmailApprovalDialog");
     expect(composer).toContain("Auto-populated from saved job:");
-    expect(composer).toContain("Generate Templates");
-    expect(composer).toContain("Reconnect Gmail");
-    expect(composer).toContain("Retry Save Draft");
-    expect(composer).toContain("error.requestId");
+    expect(composer).toContain("Generate Mail");
+    expect(composer).toContain("Open in Gmail");
+    expect(composer).toContain("Copy Complete Email");
+    expect(composer).toContain("Suggested Referral Contacts");
+    expect(composer).not.toContain("EmailApprovalDialog");
+    expect(composer).not.toContain("useSendGmailEmail");
+    expect(composer).not.toContain("useCreateGmailDraft");
+    expect(composer).not.toContain("useGmailStatus");
     expect(composer).not.toContain("HF_TOKEN");
     expect(composer).not.toContain("NEXT_PUBLIC_HF_");
 
@@ -199,20 +202,19 @@ describe("Email Composer State Machine & Auto-Population", () => {
       path.resolve(process.cwd(), "src/components/features/settings/settings-view.tsx"),
       "utf8",
     );
-    expect(settingsView).toContain("gmailNeedsReconnect");
-    expect(settingsView).toContain("Reconnect required");
-    expect(settingsView).toContain("Reconnect Gmail");
+    expect(settingsView).not.toContain("Reconnect Gmail");
+    expect(settingsView).not.toContain("useGmailStatus");
+    expect(settingsView).toContain("No OAuth required");
 
     const outreachWorkspace = fs.readFileSync(
       path.resolve(process.cwd(), "src/components/features/outreach/outreach-workspace.tsx"),
       "utf8",
     );
-    expect(outreachWorkspace).toContain("isGmailNeedsReconnect");
-    expect(outreachWorkspace).toContain("Gmail reconnection required");
-    expect(outreachWorkspace).toContain("Reconnect Gmail");
-    expect(outreachWorkspace).toContain("Retry Save Draft");
-    expect(outreachWorkspace).toContain("error.requestId");
-    expect(outreachWorkspace).toContain("GMAIL_MISSING_SCOPE");
+    expect(outreachWorkspace).toContain("Open in Gmail");
+    expect(outreachWorkspace).toContain("Copy Complete Email");
+    expect(outreachWorkspace).not.toContain("EmailApprovalDialog");
+    expect(outreachWorkspace).not.toContain("useSendGmailEmail");
+    expect(outreachWorkspace).not.toContain("useCreateGmailDraft");
 
     const apiClientSource = fs.readFileSync(
       path.resolve(process.cwd(), "src/lib/api-client.ts"),

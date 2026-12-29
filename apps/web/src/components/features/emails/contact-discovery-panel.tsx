@@ -15,11 +15,13 @@ import { QUERY_CACHE_POLICY } from "@/lib/query-config";
 import { getSafeExternalUrl } from "@/lib/utils";
 import { contactsService } from "@/services/contacts.service";
 
+import type { RecipientField } from "@/lib/compose-helpers";
+
 interface ContactDiscoveryPanelProps {
   company: string;
   jobId?: string;
   jobUrl?: string | null;
-  onSelectRecipient: (email: string, mode: "to" | "cc") => void;
+  onSelectRecipient: (email: string, mode: RecipientField) => void;
 }
 
 export function ContactDiscoveryPanel({
@@ -193,6 +195,15 @@ export function ContactDiscoveryPanel({
                         onClick={() => onSelectRecipient(contact.email, "cc")}
                       >
                         + CC
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2 text-[10px]"
+                        onClick={() => onSelectRecipient(contact.email, "bcc")}
+                      >
+                        + BCC
                       </Button>
                       <Button
                         type="button"

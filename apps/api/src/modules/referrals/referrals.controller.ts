@@ -1,4 +1,8 @@
-import type { DuplicateReferralConflictPayload, ListReferralsQuery } from "@applyflow/shared";
+import type {
+  DuplicateReferralConflictPayload,
+  ListReferralsQuery,
+  ReferralSuggestionsQuery,
+} from "@applyflow/shared";
 import type { RequestHandler } from "express";
 import { AppError } from "../../utils/appError.js";
 import { getAuthenticatedUserId, getValidatedIdParam } from "../../utils/requestContext.js";
@@ -36,6 +40,15 @@ export function createReferralsController(referralsService: ReferralsService) {
   const list: RequestHandler = async (req, res) => {
     const validated = res.locals.validated as { query: ListReferralsQuery };
     const result = await referralsService.list(getAuthenticatedUserId(req), validated.query);
+    res.status(200).json(result);
+  };
+
+  const suggestions: RequestHandler = async (req, res) => {
+    const validated = res.locals.validated as { query: ReferralSuggestionsQuery };
+    const result = await referralsService.suggestMatches(
+      getAuthenticatedUserId(req),
+      validated.query,
+    );
     res.status(200).json(result);
   };
 
@@ -92,6 +105,7 @@ export function createReferralsController(referralsService: ReferralsService) {
   return {
     create,
     list,
+    suggestions,
     getById,
     update,
     remove,
