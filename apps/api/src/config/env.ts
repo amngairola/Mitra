@@ -71,6 +71,8 @@ const envSchema = z.object({
     optionalBlankToUndefined,
     z.coerce.number().int().min(2000).max(120000).default(25000),
   ),
+  COMPOSIO_API_KEY: z.string().trim().optional().default(""),
+  COMPOSIO_GMAIL_AUTH_CONFIG_ID: z.string().trim().optional().default(""),
   FRONTEND_URL: z.string().trim().url().optional(),
   UPLOAD_DIR: z.string().trim().min(1).default("./uploads/resumes"),
   MAX_RESUME_SIZE_MB: z.coerce.number().positive().max(25).default(5),

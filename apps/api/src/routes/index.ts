@@ -1,6 +1,8 @@
 import { Router, type RequestHandler } from "express";
 import { createAuthRouter } from "../modules/auth/auth.routes.js";
 import type { AuthService } from "../modules/auth/auth.service.js";
+import { createComposioRouter } from "../modules/composio/composio.routes.js";
+import type { ComposioService } from "../modules/composio/composio.service.js";
 import { createContactsRouter } from "../modules/contacts/contacts.routes.js";
 import type { ContactsService } from "../modules/contacts/contacts.service.js";
 import { createDemoRouter } from "../modules/demo/demo.routes.js";
@@ -29,6 +31,7 @@ export interface ApiRouterDeps {
   contactsService: ContactsService;
   demoService: DemoService;
   gmailService: GmailService;
+  composioService: ComposioService;
   outreachService: OutreachService;
   requireAuth: RequestHandler;
   tokenConfig: TokenConfig;
@@ -49,6 +52,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   router.use("/contacts", createContactsRouter(deps.contactsService, deps.requireAuth));
   router.use("/demo", createDemoRouter(deps.demoService, deps.requireAuth));
   router.use("/gmail", createGmailRouter(deps.gmailService, deps.requireAuth));
+  router.use("/composio", createComposioRouter(deps.composioService, deps.requireAuth));
   router.use("/outreach", createOutreachRouter(deps.outreachService, deps.requireAuth));
 
   return router;

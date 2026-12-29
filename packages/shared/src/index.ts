@@ -8,4 +8,5 @@ export * from "./schemas/outreach.schema.js";
 export * from "./schemas/publicProfile.schema.js";
 export * from "./schemas/contactDiscovery.schema.js";
 export * from "./schemas/demo.schema.js";
+export * from "./schemas/composio.schema.js";
 export * from "./types/api.js";

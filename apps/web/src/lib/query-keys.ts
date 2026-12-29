@@ -21,6 +21,10 @@ export const queryKeys = {
     status: ["gmail", "status"] as const,
     logs: ["gmail", "logs"] as const,
   },
+  composio: {
+    status: ["composio", "status"] as const,
+    gmailStatus: ["composio", "gmail-status"] as const,
+  },
   activity: {
     all: ["activity"] as const,
   },

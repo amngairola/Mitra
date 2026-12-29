@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { ErrorState } from "@/components/shared/error-state";
 import { ListSkeleton } from "@/components/shared/loading-state";
 import { PageHeader } from "@/components/shared/page-header";
+import { ComposioIntegrationsCard } from "@/components/features/settings/composio-integrations-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -26,12 +27,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { useDisconnectGmail, useGmailStatus } from "@/hooks/use-gmail";
 import { ApiClientError } from "@/lib/api-client";
 import { formatShortDate, getInitials } from "@/lib/format";
+import { queryKeys } from "@/lib/query-keys";
 import { useAuth } from "@/providers/auth-provider";
+import { composioService } from "@/services/composio.service";
 import { gmailService } from "@/services/gmail.service";
+import { useQueryClient } from "@tanstack/react-query";
 
 export function SettingsView() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
   const { user, logout } = useAuth();
   const gmailStatusQuery = useGmailStatus();
   const { refetch: refetchGmailStatus } = gmailStatusQuery;
@@ -65,6 +70,63 @@ export function SettingsView() {
       });
       void refetchGmailStatus();
       router.replace("/settings");
+    } else if (searchParams.get("composio") === "connected") {
+      const tk = searchParams.get("toolkit");
+      const connectedAccountId =
+        searchParams.get("connected_account_id") || searchParams.get("connectedAccountId") || undefined;
+      const statusParam = searchParams.get("status") || undefined;
+
+      if (tk === "gmail") {
+        void composioService
+          .verifyGmailConnection({ connectedAccountId, status: statusParam })
+          .then((verified) => {
+            if (verified.connected) {
+              setGmailBanner({
+                variant: "info",
+                title: "Gmail connected via Composio",
+                message: verified.connectedEmail
+                  ? `Gmail (${verified.connectedEmail}) is verified and active.`
+                  : "Your Gmail account is verified and active via Composio.",
+              });
+            } else {
+              setGmailBanner({
+                variant: "destructive",
+                title: "Gmail connection incomplete",
+                message:
+                  verified.reconnectReason ||
+                  `Gmail authorization status is ${verified.status}. Please retry connecting Gmail.`,
+              });
+            }
+            void queryClient.invalidateQueries({ queryKey: queryKeys.composio.status });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.composio.gmailStatus });
+          })
+          .catch((error: unknown) => {
+            setGmailBanner({
+              variant: "destructive",
+              title: "Gmail verification failed",
+              message:
+                error instanceof ApiClientError
+                  ? error.message
+                  : "Could not verify Gmail connection with Composio.",
+            });
+          });
+      } else {
+        setGmailBanner({
+          variant: "info",
+          title: "Integration connected",
+          message: tk ? `${tk} is now connected via Composio.` : "Integration connected via Composio.",
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.composio.status });
+      }
+      router.replace("/settings");
+    } else if (searchParams.get("composio") === "error") {
+      setGmailBanner({
+        variant: "destructive",
+        title: "Composio connection failed",
+        message:
+          searchParams.get("reason") || "Unable to connect integration via Composio. Please try again.",
+      });
+      router.replace("/settings");
     } else if (gmailState === "error") {
       setGmailBanner({
         variant: "destructive",
@@ -75,7 +137,7 @@ export function SettingsView() {
       });
       router.replace("/settings");
     }
-  }, [searchParams, router, refetchGmailStatus]);
+  }, [searchParams, router, refetchGmailStatus, queryClient]);
 
   if (gmailStatusQuery.isLoading) return <ListSkeleton rows={3} />;
   if (gmailStatusQuery.isError) {
@@ -385,6 +447,8 @@ export function SettingsView() {
           </CardContent>
         </Card>
       </div>
+
+      <ComposioIntegrationsCard />
 
       {/* Privacy & Security */}
       <Card>

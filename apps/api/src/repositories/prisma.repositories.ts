@@ -3,6 +3,7 @@ import { JOB_STATUS_VALUES, type JobStatus } from "@applyflow/shared";
 import { AppError } from "../utils/appError.js";
 import type {
   AuthRepository,
+  ComposioConnectionRepository,
   DiscoveredContactRepository,
   GmailRepository,
   JobsRepository,
@@ -798,5 +799,72 @@ export const prismaDiscoveredContactRepository: DiscoveredContactRepository = {
       results.push(saved);
     }
     return results;
+  },
+};
+
+export const prismaComposioRepository: ComposioConnectionRepository = {
+  findByUserAndToolkit(userId, toolkit) {
+    return prisma.composioConnection.findUnique({
+      where: {
+        userId_toolkit: {
+          userId,
+          toolkit: toolkit.trim().toLowerCase(),
+        },
+      },
+    });
+  },
+
+  findByConnectedAccountId(connectedAccountId) {
+    return prisma.composioConnection.findUnique({
+      where: { connectedAccountId },
+    });
+  },
+
+  async upsert(userId, toolkit, data) {
+    const normalizedToolkit = toolkit.trim().toLowerCase();
+    try {
+      return await prisma.composioConnection.upsert({
+        where: {
+          userId_toolkit: {
+            userId,
+            toolkit: normalizedToolkit,
+          },
+        },
+        create: {
+          userId,
+          toolkit: normalizedToolkit,
+          authConfigId: data.authConfigId,
+          sessionId: data.sessionId ?? null,
+          connectedAccountId: data.connectedAccountId ?? null,
+          status: data.status,
+          connectedEmail: data.connectedEmail ?? null,
+          lastError: data.lastError ?? null,
+          verifiedAt: data.verifiedAt ?? null,
+        },
+        update: {
+          authConfigId: data.authConfigId,
+          ...(data.sessionId !== undefined ? { sessionId: data.sessionId } : {}),
+          ...(data.connectedAccountId !== undefined
+            ? { connectedAccountId: data.connectedAccountId }
+            : {}),
+          status: data.status,
+          ...(data.connectedEmail !== undefined ? { connectedEmail: data.connectedEmail } : {}),
+          ...(data.lastError !== undefined ? { lastError: data.lastError } : {}),
+          ...(data.verifiedAt !== undefined ? { verifiedAt: data.verifiedAt } : {}),
+        },
+      });
+    } catch (error) {
+      handleUniqueViolation(error, "Connected account ID is already linked to another user");
+    }
+  },
+
+  async deleteByUserAndToolkit(userId, toolkit) {
+    const result = await prisma.composioConnection.deleteMany({
+      where: {
+        userId,
+        toolkit: toolkit.trim().toLowerCase(),
+      },
+    });
+    return result.count > 0;
   },
 };

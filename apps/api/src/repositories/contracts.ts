@@ -173,6 +173,50 @@ export interface GmailMessageLogEntity {
   createdAt: Date;
 }
 
+export type ComposioConnectionStatusValue =
+  | "INITIATED"
+  | "INITIALIZING"
+  | "ACTIVE"
+  | "EXPIRED"
+  | "REVOKED"
+  | "INACTIVE"
+  | "FAILED"
+  | "DISCONNECTED";
+
+export interface ComposioConnectionEntity {
+  id: string;
+  userId: string;
+  toolkit: string;
+  authConfigId: string;
+  sessionId: string | null;
+  connectedAccountId: string | null;
+  status: ComposioConnectionStatusValue;
+  connectedEmail: string | null;
+  lastError: string | null;
+  verifiedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ComposioConnectionRepository {
+  findByUserAndToolkit(userId: string, toolkit: string): Promise<ComposioConnectionEntity | null>;
+  findByConnectedAccountId(connectedAccountId: string): Promise<ComposioConnectionEntity | null>;
+  upsert(
+    userId: string,
+    toolkit: string,
+    data: {
+      authConfigId: string;
+      sessionId?: string | null;
+      connectedAccountId?: string | null;
+      status: ComposioConnectionStatusValue;
+      connectedEmail?: string | null;
+      lastError?: string | null;
+      verifiedAt?: Date | null;
+    },
+  ): Promise<ComposioConnectionEntity>;
+  deleteByUserAndToolkit(userId: string, toolkit: string): Promise<boolean>;
+}
+
 export interface DiscoveredContactEntity {
   id: string;
   userId: string;

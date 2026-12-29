@@ -7,6 +7,10 @@ import { errorHandler } from "./middleware/errorHandler.js";
 import { notFoundHandler } from "./middleware/notFound.js";
 import { createRequireAuth } from "./middleware/requireAuth.js";
 import { AuthService } from "./modules/auth/auth.service.js";
+import {
+  ComposioService,
+  type ComposioClientAdapter,
+} from "./modules/composio/composio.service.js";
 import { ContactsService } from "./modules/contacts/contacts.service.js";
 import { DemoService } from "./modules/demo/demo.service.js";
 import {
@@ -27,6 +31,7 @@ import { PublicProfileService } from "./modules/publicProfile/publicProfile.serv
 import { ReferralsService } from "./modules/referrals/referrals.service.js";
 import type {
   AuthRepository,
+  ComposioConnectionRepository,
   DiscoveredContactRepository,
   GmailRepository,
   JobsRepository,
@@ -36,6 +41,7 @@ import type {
 } from "./repositories/contracts.js";
 import {
   prismaAuthRepository,
+  prismaComposioRepository,
   prismaDiscoveredContactRepository,
   prismaGmailRepository,
   prismaJobsRepository,
@@ -58,8 +64,12 @@ export interface CreateAppOptions {
   referralsRepository?: ReferralsRepository;
   discoveredContactRepository?: DiscoveredContactRepository;
   gmailRepository?: GmailRepository;
+  composioRepository?: ComposioConnectionRepository;
   gmailOAuthConfig?: GmailOAuthConfig;
   gmailOAuthAdapter?: GmailOAuthAdapter;
+  composioAdapter?: ComposioClientAdapter;
+  composioApiKey?: string;
+  composioGmailAuthConfigId?: string;
   emailGenerationService?: EmailGenerationService;
   outreachLlmRunner?: OutreachLlmRunner;
   googleTokenVerifier?: GoogleTokenVerifier;
@@ -89,6 +99,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const jobsRepo = options.jobsRepository ?? prismaJobsRepository;
   const referralsRepo = options.referralsRepository ?? prismaReferralsRepository;
   const gmailRepo = options.gmailRepository ?? prismaGmailRepository;
+  const composioRepo = options.composioRepository ?? prismaComposioRepository;
   const discoveredContactRepo =
     options.discoveredContactRepository ?? prismaDiscoveredContactRepository;
 
@@ -129,6 +140,15 @@ export function createApp(options: CreateAppOptions = {}): Express {
     authRepo,
     jobsRepo,
   );
+  const composioService = new ComposioService(authRepo, {
+    apiKey: options.composioApiKey,
+    gmailAuthConfigId: options.composioGmailAuthConfigId,
+    stateSecret: tokenConfig.accessSecret,
+    adapter: options.composioAdapter,
+    composioRepo,
+    gmailRepo,
+    jobsRepo,
+  });
   const requireAuth = createRequireAuth(tokenConfig);
 
   app.use(
@@ -142,6 +162,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       contactsService,
       demoService,
       gmailService,
+      composioService,
       outreachService,
       requireAuth,
       tokenConfig,

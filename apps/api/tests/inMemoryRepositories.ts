@@ -2,6 +2,8 @@ import { JOB_STATUS_VALUES, type JobStatus } from "@applyflow/shared";
 import crypto from "node:crypto";
 import type {
   AuthRepository,
+  ComposioConnectionEntity,
+  ComposioConnectionRepository,
   DiscoveredContactEntity,
   DiscoveredContactRepository,
   EducationEntity,
@@ -46,6 +48,7 @@ export function createInMemoryStores() {
   const jobs: JobEntity[] = [];
   const referralContacts: ReferralContactEntity[] = [];
   const gmailConnections: GmailConnectionEntity[] = [];
+  const composioConnections: ComposioConnectionEntity[] = [];
   const gmailLogs: GmailMessageLogEntity[] = [];
   const discoveredContacts: DiscoveredContactEntity[] = [];
   const publicProfiles: PublicProfileEntity[] = [];
@@ -787,12 +790,80 @@ export function createInMemoryStores() {
     },
   };
 
+  const composioRepository: ComposioConnectionRepository = {
+    async findByUserAndToolkit(userId, toolkit) {
+      const normalized = toolkit.trim().toLowerCase();
+      return (
+        composioConnections.find((c) => c.userId === userId && c.toolkit === normalized) ?? null
+      );
+    },
+    async findByConnectedAccountId(connectedAccountId) {
+      return composioConnections.find((c) => c.connectedAccountId === connectedAccountId) ?? null;
+    },
+    async upsert(userId, toolkit, data) {
+      const normalized = toolkit.trim().toLowerCase();
+      if (data.connectedAccountId) {
+        const conflict = composioConnections.find(
+          (c) =>
+            c.connectedAccountId === data.connectedAccountId &&
+            !(c.userId === userId && c.toolkit === normalized),
+        );
+        if (conflict) {
+          throw new AppError(409, "CONFLICT", "Connected account ID is already linked to another user");
+        }
+      }
+      const existing = composioConnections.find(
+        (c) => c.userId === userId && c.toolkit === normalized,
+      );
+      const now = new Date();
+      if (existing) {
+        existing.authConfigId = data.authConfigId;
+        if (data.sessionId !== undefined) existing.sessionId = data.sessionId;
+        if (data.connectedAccountId !== undefined) {
+          existing.connectedAccountId = data.connectedAccountId;
+        }
+        existing.status = data.status;
+        if (data.connectedEmail !== undefined) existing.connectedEmail = data.connectedEmail;
+        if (data.lastError !== undefined) existing.lastError = data.lastError;
+        if (data.verifiedAt !== undefined) existing.verifiedAt = data.verifiedAt;
+        existing.updatedAt = now;
+        return existing;
+      }
+      const created: ComposioConnectionEntity = {
+        id: id("cmp"),
+        userId,
+        toolkit: normalized,
+        authConfigId: data.authConfigId,
+        sessionId: data.sessionId ?? null,
+        connectedAccountId: data.connectedAccountId ?? null,
+        status: data.status,
+        connectedEmail: data.connectedEmail ?? null,
+        lastError: data.lastError ?? null,
+        verifiedAt: data.verifiedAt ?? null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      composioConnections.push(created);
+      return created;
+    },
+    async deleteByUserAndToolkit(userId, toolkit) {
+      const normalized = toolkit.trim().toLowerCase();
+      const idx = composioConnections.findIndex(
+        (c) => c.userId === userId && c.toolkit === normalized,
+      );
+      if (idx === -1) return false;
+      composioConnections.splice(idx, 1);
+      return true;
+    },
+  };
+
   return {
     users,
     refreshTokens,
     jobs,
     referralContacts,
     gmailConnections,
+    composioConnections,
     gmailLogs,
     discoveredContacts,
     publicProfiles,
@@ -802,6 +873,7 @@ export function createInMemoryStores() {
     jobsRepository,
     referralsRepository,
     gmailRepository,
+    composioRepository,
     publicProfileRepository,
     discoveredContactRepository,
   };

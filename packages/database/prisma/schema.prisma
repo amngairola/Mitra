@@ -90,6 +90,7 @@ model User {
   referralContacts  ReferralContact[]
   discoveredContacts DiscoveredContact[]
   gmailConnection   GmailConnection?
+  composioConnections ComposioConnection[]
   gmailMessageLogs  GmailMessageLog[]
 
   @@index([email])
@@ -378,4 +379,36 @@ model GmailMessageLog {
   @@unique([userId, idempotencyKey])
   @@index([userId, createdAt])
   @@index([userId, jobId])
+}
+
+enum ComposioConnectionStatus {
+  INITIATED
+  INITIALIZING
+  ACTIVE
+  EXPIRED
+  REVOKED
+  INACTIVE
+  FAILED
+  DISCONNECTED
+}
+
+model ComposioConnection {
+  id                 String                   @id @default(cuid())
+  userId             String
+  toolkit            String
+  authConfigId       String
+  sessionId          String?
+  connectedAccountId String?                  @unique
+  status             ComposioConnectionStatus @default(INITIATED)
+  connectedEmail     String?
+  lastError          String?
+  verifiedAt         DateTime?
+  createdAt          DateTime                 @default(now())
+  updatedAt          DateTime                 @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, toolkit])
+  @@index([userId])
+  @@index([authConfigId])
 }
