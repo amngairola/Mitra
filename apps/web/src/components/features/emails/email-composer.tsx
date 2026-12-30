@@ -1,49 +1,56 @@
 "use client";
 
-import type {
-  EmailProvider,
-  GenerateOutreachResponse,
-  OutreachAction,
-  OutreachAlternativeDTO,
-  OutreachPurpose,
-  OutreachTone,
-  ReferralSuggestionDTO,
+import {
+  JOB_STATUS_VALUES,
+  type ApproveStrategyRequest,
+  type EmailOutreachMode,
+  type EmailProvider,
+  type GenerateOutreachResponse,
+  type JobStatus,
+  type OutreachAction,
+  type OutreachAlternativeDTO,
+  type OutreachPurpose,
+  type OutreachTone,
+  type ReferralSuggestionDTO,
 } from "@applyflow/shared";
+import { zodResolver } from "@hookform/resolvers/zod";
 import {
   AlertCircle,
-  Briefcase,
+  ArrowLeft,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
-  Linkedin,
   Loader2,
   Mail,
-  RefreshCw,
-  Sparkles,
-  UserCheck,
-  Users,
+  PauseCircle,
+  XCircle,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
 import { useGuestGuard } from "@/components/auth/guest-upgrade-dialog";
-import { ContactDiscoveryPanel } from "@/components/features/emails/contact-discovery-panel";
+import { ComposerReferralsSection } from "@/components/features/emails/composer-referrals-section";
+import {
+  EmailGenerationInputPanel,
+  type EmailPlatform,
+} from "@/components/features/emails/email-generation-input-panel";
 import {
   EmailProviderBadge,
   mapOutreachToneToTemplateTone,
-  OutreachToneSelector,
   RefinementActionBar,
 } from "@/components/features/emails/outreach-controls";
+import { StrategyExecutionTree } from "@/components/features/emails/strategy-execution-tree";
 import { EmptyState } from "@/components/shared/empty-state";
 import { FormFieldError } from "@/components/shared/form-field-error";
-import { PageHeader } from "@/components/shared/page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -53,19 +60,22 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useJob, useJobs } from "@/hooks/use-jobs";
 import { useGenerateOutreach } from "@/hooks/use-outreach";
 import { useProfile } from "@/hooks/use-profile";
+import {
+  useStrategyAgentSession,
+  useStrategyExecutions,
+} from "@/hooks/use-strategy";
 import { ApiClientError } from "@/lib/api-client";
 import {
   assignEmailToField,
   buildGmailComposeUrl,
-  buildLinkedInReferralNote,
   formatCompleteEmailForCopy,
   getEmailAssignmentField,
-  getSafeLinkedInProfileUrl,
   getUserSavedLinkedInUrl,
   parseEmailList,
   type RecipientField,
@@ -76,13 +86,11 @@ import {
   type EmailComposerState,
 } from "@/lib/composer-state";
 import { emailComposerSchema, type EmailComposerFormValues } from "@/lib/schemas/email.schema";
-import { getSafeExternalUrl } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { referralsService } from "@/services/referrals.service";
 import type { EmailTone } from "@/types";
 
 const COMPOSER_DRAFT_STORAGE_KEY = "applyflow_composer_draft";
-
-type EmailPlatform = "gmail" | "other";
 
 const PURPOSE_OPTIONS: ReadonlyArray<{ value: OutreachPurpose; label: string }> = [
   { value: "job_application", label: "Direct job application" },
@@ -95,9 +103,25 @@ const PURPOSE_OPTIONS: ReadonlyArray<{ value: OutreachPurpose; label: string }> 
   { value: "general", label: "General professional email" },
 ];
 
+function buildLengthAwareInstruction(
+  baseInstruction: string,
+  emailLength: EmailOutreachMode,
+): string | undefined {
+  const parts: string[] = [];
+  if (emailLength === "short") {
+    parts.push("Length preference: concise (70-100 words max).");
+  } else if (emailLength === "project_focused") {
+    parts.push("Focus strongly on the top matched engineering project and live architecture.");
+  }
+  const clean = baseInstruction.trim();
+  if (clean) parts.push(clean);
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
 export function EmailComposerView() {
   const searchParams = useSearchParams();
   const jobIdFromQuery = searchParams.get("jobId");
+  const executionIdFromQuery = searchParams.get("executionId");
   const { isGuest, guardGuestAction } = useGuestGuard();
 
   const jobsQuery = useJobs({ limit: 100 });
@@ -108,20 +132,44 @@ export function EmailComposerView() {
   const [platform, setPlatform] = useState<EmailPlatform>("gmail");
   const [selectedJobId, setSelectedJobId] = useState<string>(jobIdFromQuery ?? "");
   const selectedJobDetailQuery = useJob(selectedJobId);
+  const strategyHistoryQuery = useStrategyExecutions(selectedJobId || undefined);
+
+  const strategySession = useStrategyAgentSession();
+  const {
+    execution,
+    streamedSubject,
+    streamedEmailBody,
+    streamProvider,
+    isStreaming,
+    connectionState,
+    streamError,
+    startStrategy,
+    isStarting,
+    attachToExecution,
+    reconnectStream,
+    clearExecution,
+    approveStrategy,
+    isApproving,
+    regenerateEmail: regenerateStrategyEmail,
+    isRegeneratingEmail,
+  } = strategySession;
 
   const [composerState, setComposerState] = useState<EmailComposerState>("initial");
   const [purpose, setPurpose] = useState<OutreachPurpose>(
     jobIdFromQuery ? "job_application" : "startup_cold_email",
   );
   const [outreachTone, setOutreachTone] = useState<OutreachTone>("professional_direct");
+  const [emailLength, setEmailLength] = useState<EmailOutreachMode>("standard");
   const [companyOverride, setCompanyOverride] = useState("");
   const [roleOverride, setRoleOverride] = useState("");
   const [recipientName, setRecipientName] = useState("");
   const [ccInput, setCcInput] = useState("");
   const [bccInput, setBccInput] = useState("");
-  const [showCcBcc, setShowCcBcc] = useState(true);
+  const [showCcBcc, setShowCcBcc] = useState(false);
   const [customInstruction, setCustomInstruction] = useState("");
-  const [generatedMeta, setGeneratedMeta] = useState<GenerateOutreachResponse["contextSummary"] | null>(null);
+  const [generatedMeta, setGeneratedMeta] = useState<GenerateOutreachResponse["contextSummary"] | null>(
+    null,
+  );
   const [generatedProvider, setGeneratedProvider] = useState<EmailProvider | null>(null);
   const [generatedWarnings, setGeneratedWarnings] = useState<string[]>([]);
   const [generatedOmittedFacts, setGeneratedOmittedFacts] = useState<string[]>([]);
@@ -136,8 +184,13 @@ export function EmailComposerView() {
   } | null>(null);
   const [aiFeedback, setAiFeedback] = useState<string | null>(null);
   const [gmailUrlWarning, setGmailUrlWarning] = useState<string | null>(null);
+  const [reviewerNotes, setReviewerNotes] = useState("");
+  const [updateJobStatus, setUpdateJobStatus] = useState<JobStatus>("READY_TO_APPLY");
 
-  // Independent parallel referral discovery state (Operation B)
+  const [tabletTreeOpen, setTabletTreeOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"inputs" | "tree" | "composer">("composer");
+  const [rightBottomTab, setRightBottomTab] = useState<"referrals" | "contacts">("referrals");
+
   const [isDiscoveringReferrals, setIsDiscoveringReferrals] = useState(false);
   const [hasSearchedReferrals, setHasSearchedReferrals] = useState(false);
   const [referralError, setReferralError] = useState<string | null>(null);
@@ -148,7 +201,13 @@ export function EmailComposerView() {
   const seededGuestSampleRef = useRef(false);
   const manualRecipientEmailRef = useRef(false);
   const manualRecipientNameRef = useRef(false);
+  const hasManualEditsRef = useRef(false);
   const lastSyncedJobIdRef = useRef<string | null>(null);
+  const attachedExecutionRef = useRef<string | null>(null);
+  const appliedExecutionDraftRef = useRef<string | null>(null);
+  const startSubmitLockRef = useRef(false);
+
+  hasManualEditsRef.current = hasManualEdits;
 
   const jobs = jobsQuery.data?.jobs ?? [];
   const selectedJob = selectedJobId ? selectedJobDetailQuery.data : undefined;
@@ -170,13 +229,18 @@ export function EmailComposerView() {
     },
   });
 
-  const tone = watch("tone");
   const currentRecipient = watch("recipientEmail");
   const currentBody = watch("body");
   const currentSubject = watch("subject");
 
   useEffect(() => {
-    if (!isGuest || seededGuestSampleRef.current || hasRestoredDraft || alternatives.length > 0) {
+    if (
+      !isGuest ||
+      seededGuestSampleRef.current ||
+      hasRestoredDraft ||
+      alternatives.length > 0 ||
+      execution
+    ) {
       return;
     }
     seededGuestSampleRef.current = true;
@@ -207,7 +271,7 @@ export function EmailComposerView() {
     setValue("subject", sampleAlts[0]!.subject ?? "", { shouldValidate: false });
     setValue("body", sampleAlts[0]!.body, { shouldValidate: false });
     setComposerState("generated");
-  }, [isGuest, hasRestoredDraft, alternatives.length, setValue]);
+  }, [isGuest, hasRestoredDraft, alternatives.length, execution, setValue]);
 
   useEffect(() => {
     if (restoredDraftRef.current || typeof window === "undefined") return;
@@ -224,11 +288,12 @@ export function EmailComposerView() {
         if (saved.subject) setValue("subject", saved.subject);
         if (saved.body) setValue("body", saved.body);
         setHasRestoredDraft(true);
+        setHasManualEdits(true);
         setComposerState("editing");
       }
       if (saved.tone) setValue("tone", saved.tone);
     } catch {
-      // Ignore malformed session draft
+      // Ignore malformed draft
     }
   }, [setValue]);
 
@@ -237,8 +302,7 @@ export function EmailComposerView() {
       setSelectedJobId(jobIdFromQuery);
       setPurpose("job_application");
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobIdFromQuery]);
+  }, [jobIdFromQuery, selectedJobId]);
 
   useEffect(() => {
     if (!selectedJob) return;
@@ -262,10 +326,131 @@ export function EmailComposerView() {
     }
   }, [selectedJob, currentRecipient, recipientName, setValue]);
 
+  useEffect(() => {
+    if (isGuest) return;
+    if (executionIdFromQuery && attachedExecutionRef.current !== executionIdFromQuery) {
+      attachedExecutionRef.current = executionIdFromQuery;
+      void attachToExecution(executionIdFromQuery).catch(() => undefined);
+      return;
+    }
+    if (!selectedJobId || !strategyHistoryQuery.data?.length) return;
+    const latest = strategyHistoryQuery.data[0];
+    if (!latest) return;
+    if (execution?.jobId === selectedJobId) return;
+    if (attachedExecutionRef.current === latest.id) return;
+    attachedExecutionRef.current = latest.id;
+    void attachToExecution(latest.id).catch(() => undefined);
+  }, [
+    attachToExecution,
+    execution?.jobId,
+    executionIdFromQuery,
+    isGuest,
+    selectedJobId,
+    strategyHistoryQuery.data,
+  ]);
+
+  useEffect(() => {
+    if (!execution || !isStreaming || hasManualEditsRef.current) return;
+    if (streamedSubject && streamedSubject !== currentSubject) {
+      setValue("subject", streamedSubject, { shouldValidate: false });
+    }
+    if (streamedEmailBody && streamedEmailBody !== currentBody) {
+      setValue("body", streamedEmailBody, { shouldValidate: false });
+    }
+  }, [
+    currentBody,
+    currentSubject,
+    execution,
+    isStreaming,
+    setValue,
+    streamedEmailBody,
+    streamedSubject,
+  ]);
+
+  // Preserve manual edits: background SSE snapshots update workflow metadata & referrals,
+  // never overwriting subject/body/recipients once user has edited them.
+  useEffect(() => {
+    if (!execution) return;
+
+    const draftKey = `${execution.id}:${execution.emailDraft?.subject ?? ""}:${execution.emailDraft?.body ?? ""}:${execution.status}`;
+
+    if (execution.emailDraft) {
+      setGeneratedProvider(
+        execution.emailDraft.provider === "gemini" ? "gemini" : "qwen",
+      );
+    }
+    if (execution.finalReview) {
+      setGeneratedWarnings(execution.finalReview.factualityWarnings ?? []);
+      setUpdateJobStatus(execution.finalReview.recommendedApplicationStatus);
+    }
+
+    const referralStep = execution.steps.find((s) => s.step === "referral_discovery");
+    if (referralStep?.status === "completed") {
+      setReferralSuggestions(
+        execution.referrals.map((r) => ({
+          id: r.id,
+          name: r.name,
+          company: r.company,
+          designation: r.designation,
+          email: r.email,
+          linkedinUrl: r.linkedinUrl,
+          notes: r.relationship,
+          sourceType: "MANUAL",
+          matchType: r.matchPriority === "exact_company" ? "exact_company" : "company_match",
+          matchReasons: [r.matchReason],
+          score: r.matchPriority === "exact_company" ? 120 : 65,
+        })),
+      );
+      setHasSearchedReferrals(true);
+      setSearchedCompanyLabel(execution.company);
+      setReferralError(null);
+    } else if (referralStep?.status === "failed") {
+      setHasSearchedReferrals(true);
+      setReferralError(
+        referralStep.error ?? "Referral lookup could not complete; your email draft is unaffected.",
+      );
+    }
+
+    if (appliedExecutionDraftRef.current === draftKey) return;
+    if (hasManualEditsRef.current) return;
+
+    const nextSubject =
+      execution.finalReview?.subject ?? execution.emailDraft?.subject ?? "";
+    const nextBody =
+      execution.finalReview?.body ?? execution.emailDraft?.body ?? "";
+
+    if (nextSubject || nextBody) {
+      appliedExecutionDraftRef.current = draftKey;
+      if (nextSubject) setValue("subject", nextSubject, { shouldValidate: false });
+      if (nextBody) setValue("body", nextBody, { shouldValidate: false });
+      if (
+        execution.finalReview?.recipientEmail &&
+        !manualRecipientEmailRef.current &&
+        !currentRecipient.trim()
+      ) {
+        setValue("recipientEmail", execution.finalReview.recipientEmail, {
+          shouldValidate: false,
+        });
+      }
+      if (execution.finalReview?.ccEmails.length && !ccInput.trim()) {
+        setCcInput(execution.finalReview.ccEmails.join(", "));
+        setShowCcBcc(true);
+      }
+      if (execution.finalReview?.bccEmails.length && !bccInput.trim()) {
+        setBccInput(execution.finalReview.bccEmails.join(", "));
+        setShowCcBcc(true);
+      }
+      setComposerState("generated");
+    }
+  }, [bccInput, ccInput, currentRecipient, execution, setValue]);
+
   const handleJobSelectionChange = (value: string) => {
     const nextId = value === "none" ? "" : value;
     setSelectedJobId(nextId);
     lastSyncedJobIdRef.current = null;
+    attachedExecutionRef.current = null;
+    appliedExecutionDraftRef.current = null;
+    clearExecution();
     if (!nextId) {
       setCompanyOverride("");
       setRoleOverride("");
@@ -322,11 +507,91 @@ export function EmailComposerView() {
     }
   };
 
-  const runGenerateOrRefine = async (
+  const startStrategyRun = async () => {
+    if (guardGuestAction("Generating personalized AI outreach")) return;
+    if (!selectedJobId) return;
+    if (startSubmitLockRef.current || isStarting || isStreaming) return;
+    startSubmitLockRef.current = true;
+
+    setAiFeedback(null);
+    setGmailUrlWarning(null);
+    setPendingOverwrite(null);
+    setAlternatives([]);
+    setSelectedAltId(null);
+    setHasManualEdits(false);
+    hasManualEditsRef.current = false;
+    appliedExecutionDraftRef.current = null;
+    setComposerState("generating");
+
+    try {
+      const started = await startStrategy({
+        jobId: selectedJobId,
+        tone: outreachTone,
+        purpose,
+        customInstruction: buildLengthAwareInstruction(customInstruction, emailLength),
+        forceNew: Boolean(execution),
+      });
+      attachedExecutionRef.current = started.id;
+      if (typeof window !== "undefined") {
+        const nextParams = new URLSearchParams(window.location.search);
+        nextParams.set("jobId", selectedJobId);
+        nextParams.set("executionId", started.id);
+        window.history.replaceState(null, "", `?${nextParams.toString()}`);
+      }
+      setMobileTab("composer");
+    } catch (error) {
+      const message =
+        error instanceof ApiClientError
+          ? error.message
+          : "Unable to start email generation right now. Please try again.";
+      setAiFeedback(message);
+      setComposerState(hasManualEdits || hasRestoredDraft ? "editing" : "error");
+      toast.error(message);
+    } finally {
+      startSubmitLockRef.current = false;
+    }
+  };
+
+  const runNonJobGenerateOrRefine = async (
     action: OutreachAction,
     options?: { parallelReferralDiscovery?: boolean },
   ) => {
     if (guardGuestAction("Generating personalized AI outreach")) return;
+
+    if (selectedJobId && execution && action !== "generate") {
+      setAiFeedback(null);
+      setActiveAction(action);
+      try {
+        const updated = await regenerateStrategyEmail({
+          executionId: execution.id,
+          input: {
+            tone: outreachTone,
+            action,
+            customInstruction: buildLengthAwareInstruction(customInstruction, emailLength),
+          },
+        });
+        if (updated.emailDraft) {
+          setValue("subject", updated.emailDraft.subject, { shouldValidate: false });
+          if (action !== "improve_subject") {
+            setValue("body", updated.emailDraft.body, { shouldValidate: false });
+          }
+          setHasManualEdits(false);
+          hasManualEditsRef.current = false;
+        }
+        toast.success(`Updated draft (${action.replace(/_/g, " ")}).`);
+      } catch (error) {
+        const message =
+          error instanceof ApiClientError
+            ? error.message
+            : "Could not refine email right now. Your existing draft was preserved.";
+        setAiFeedback(message);
+        toast.error(message);
+      } finally {
+        setActiveAction(null);
+      }
+      return;
+    }
+
     const targetCompany = (companyOverride.trim() || selectedJob?.company || "").trim();
     const targetRole = (roleOverride.trim() || selectedJob?.role || "").trim();
     const isRefinement = action !== "generate";
@@ -355,6 +620,7 @@ export function EmailComposerView() {
         const result = await generateOutreach.mutateAsync({
           channel: "email",
           purpose,
+          mode: emailLength,
           tone: outreachTone,
           action,
           jobId: selectedJobId || null,
@@ -385,9 +651,11 @@ export function EmailComposerView() {
         }
         if (result.ccEmails?.length && !ccInput.trim()) {
           setCcInput(result.ccEmails.join(", "));
+          setShowCcBcc(true);
         }
         if (result.bccEmails?.length && !bccInput.trim()) {
           setBccInput(result.bccEmails.join(", "));
+          setShowCcBcc(true);
         }
 
         const first = result.alternatives[0];
@@ -398,6 +666,7 @@ export function EmailComposerView() {
             setValue("body", first.body, { shouldValidate: false });
           }
           setHasManualEdits(false);
+          hasManualEditsRef.current = false;
           setHasRestoredDraft(false);
         }
         setComposerState("generated");
@@ -419,7 +688,6 @@ export function EmailComposerView() {
       }
     })();
 
-    // Operation A (AI generation) & Operation B (Referral discovery) run concurrently without blocking each other
     if (!isRefinement && options?.parallelReferralDiscovery !== false && targetCompany) {
       await Promise.all([
         emailTask,
@@ -432,13 +700,19 @@ export function EmailComposerView() {
   };
 
   const handleGenerate = () => {
+    const run = () => {
+      if (selectedJobId) {
+        void startStrategyRun();
+      } else {
+        void runNonJobGenerateOrRefine("generate", { parallelReferralDiscovery: true });
+      }
+    };
+
     if (hasManualEdits && (currentBody.trim() || currentSubject.trim())) {
-      applyDraftOverwrite("Regenerating will replace your current edits.", () => {
-        void runGenerateOrRefine("generate", { parallelReferralDiscovery: true });
-      });
+      applyDraftOverwrite("Regenerating will replace your current edits.", run);
       return;
     }
-    void runGenerateOrRefine("generate", { parallelReferralDiscovery: true });
+    run();
   };
 
   const selectAlternative = (alt: OutreachAlternativeDTO) => {
@@ -448,6 +722,7 @@ export function EmailComposerView() {
       setValue("subject", alt.subject ?? "", { shouldValidate: false });
       setValue("body", alt.body, { shouldValidate: false });
       setHasManualEdits(false);
+      hasManualEditsRef.current = false;
       setGmailUrlWarning(null);
       setComposerState("generated");
     });
@@ -474,12 +749,45 @@ export function EmailComposerView() {
     setValue("recipientEmail", updated.to, { shouldValidate: false });
     setCcInput(updated.cc);
     setBccInput(updated.bcc);
+    if (updated.cc.trim() || updated.bcc.trim()) {
+      setShowCcBcc(true);
+    }
     setGmailUrlWarning(null);
 
     if (nextAction === "remove") {
       toast.info(`Removed ${email} from recipients.`);
     } else {
       toast.success(`Added ${email} to ${nextAction.toUpperCase()}.`);
+    }
+  };
+
+  const handleApproveDecision = async (decision: ApproveStrategyRequest["decision"]) => {
+    if (!execution) return;
+    if (guardGuestAction("Approving and saving application strategy")) return;
+
+    try {
+      const updated = await approveStrategy({
+        executionId: execution.id,
+        input: {
+          decision,
+          recipientEmail: currentRecipient.trim(),
+          ccEmails: parseEmailList(ccInput),
+          bccEmails: parseEmailList(bccInput),
+          subject: currentSubject.trim() || execution.emailDraft?.subject,
+          body: currentBody.trim() || execution.emailDraft?.body,
+          updateJobStatus: decision === "approve" ? updateJobStatus : undefined,
+          reviewerNotes: reviewerNotes.trim() || undefined,
+        },
+      });
+      toast.success(
+        updated.status === "completed"
+          ? "Strategy approved and job status updated!"
+          : "Strategy marked for revision.",
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof ApiClientError ? error.message : "Could not record approval decision.",
+      );
     }
   };
 
@@ -495,7 +803,7 @@ export function EmailComposerView() {
 
     if (built.tooLong) {
       const msg =
-        "Your email is too long to fit safely in a Gmail Compose URL. Use the Copy buttons above and paste it directly into Gmail.";
+        "Your email is too long to fit safely in a Gmail Compose URL. Use the Copy buttons below and paste it directly into Gmail.";
       setGmailUrlWarning(msg);
       toast.info(msg);
       return;
@@ -515,393 +823,311 @@ export function EmailComposerView() {
     void copy(completeText, "complete-email", "Complete email copied to clipboard");
   };
 
-  const isGenerating = generateOutreach.isPending;
-  const showEditor = shouldShowEmailEditor({
-    state: composerState,
-    hasGeneratedDraft: alternatives.length > 0,
-    hasRestoredDraft,
-  });
+  const isGenerating =
+    generateOutreach.isPending || isStarting || isStreaming || isRegeneratingEmail;
+
+  const hasStrategyDraft = Boolean(
+    execution &&
+      (isStreaming ||
+        streamedEmailBody ||
+        streamedSubject ||
+        execution.emailDraft ||
+        execution.finalReview),
+  );
+
+  const showEditor =
+    hasStrategyDraft ||
+    shouldShowEmailEditor({
+      state: composerState,
+      hasGeneratedDraft: alternatives.length > 0,
+      hasRestoredDraft,
+    });
 
   const ccList = parseEmailList(ccInput);
   const bccList = parseEmailList(bccInput);
   const toList = parseEmailList(currentRecipient);
 
-  const profileCounts = profileQuery.data
-    ? {
-        skills: profileQuery.data.skills.length,
-        projects: profileQuery.data.projects.length,
-        experience: profileQuery.data.experience.length,
-        links: profileQuery.data.links.filter((l) => l.isActive).length,
-      }
-    : null;
-
   const activeCompany = (companyOverride.trim() || selectedJob?.company || "").trim();
   const activeRole = (roleOverride.trim() || selectedJob?.role || "").trim();
+  const alternativeSubjects = execution?.emailDraft?.alternativeSubjectLines ?? [];
+
+  const effectiveProvider: EmailProvider | null = useMemo(() => {
+    if (streamProvider === "gemini") return "gemini";
+    if (streamProvider === "qwen") return "qwen";
+    return generatedProvider;
+  }, [generatedProvider, streamProvider]);
+
+  const headerStatus = (() => {
+    if (connectionState === "disconnected" && execution?.status === "running") {
+      return { label: "Reconnecting", variant: "warning" as const };
+    }
+    if (isStreaming) return { label: "Streaming", variant: "default" as const };
+    if (isStarting || execution?.status === "running") {
+      return { label: "Running", variant: "default" as const };
+    }
+    if (execution?.status === "waiting_approval") {
+      return { label: "Waiting for approval", variant: "warning" as const };
+    }
+    if (execution?.status === "completed") {
+      return { label: "Completed", variant: "success" as const };
+    }
+    if (execution?.status === "failed") {
+      return { label: "Failed", variant: "destructive" as const };
+    }
+    if (showEditor) {
+      return { label: "Draft ready", variant: "secondary" as const };
+    }
+    return { label: "Ready", variant: "outline" as const };
+  })();
+
+  const backHref = selectedJob ? `/jobs/${selectedJob.id}` : "/jobs";
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Compose Mail"
-        description="Generate personalized emails from your saved job and Career Profile, match referral contacts in parallel, edit fields, and copy or open in Gmail."
-      />
+    <div className="space-y-4">
+      {/* Compact SaaS Header */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3.5">
+        <div className="flex items-center gap-3 min-w-0">
+          <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" asChild>
+            <Link
+              href={backHref}
+              aria-label={selectedJob ? "Back to job details" : "Back to jobs"}
+              title={selectedJob ? "Back to job details" : "Back to jobs"}
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </Link>
+          </Button>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg font-semibold tracking-tight text-foreground">
+                Compose Application Email
+              </h1>
+              <Badge variant={headerStatus.variant} className="text-[10px]">
+                {headerStatus.label}
+              </Badge>
+            </div>
+            {(activeRole || activeCompany) && (
+              <p className="truncate text-xs text-muted-foreground">
+                {[activeRole, activeCompany].filter(Boolean).join(" · ")}
+              </p>
+            )}
+          </div>
+        </div>
 
-      <div className="grid gap-6 xl:grid-cols-3">
-        <div className="xl:col-span-2 space-y-6">
+        <div className="flex items-center gap-2">
+          {showEditor && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs"
+                onClick={handleCopyCompleteEmail}
+                disabled={!currentSubject.trim() && !currentBody.trim()}
+              >
+                {copiedKey === "complete-email" ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                Copy Email
+              </Button>
+              {platform === "gmail" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 text-xs"
+                  onClick={handleOpenInGmail}
+                  disabled={!currentSubject.trim() && !currentBody.trim()}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open in Gmail
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      </header>
+
+      {/* Mobile View Switcher (< md) */}
+      <div className="md:hidden">
+        <Tabs
+          value={mobileTab}
+          onValueChange={(v) => setMobileTab(v as "inputs" | "tree" | "composer")}
+        >
+          <TabsList className="grid w-full grid-cols-3">
+            <TabsTrigger value="inputs" className="text-xs">
+              Inputs
+            </TabsTrigger>
+            <TabsTrigger value="tree" className="text-xs">
+              AI Workflow
+              {isStreaming && (
+                <span className="ml-1 h-1.5 w-1.5 rounded-full bg-primary motion-safe:animate-pulse" />
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="composer" className="text-xs">
+              Composer
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+
+      {/* Tablet Collapsible AI Workflow Toggle (md to lg) */}
+      <div className="hidden md:block lg:hidden rounded-lg border border-border bg-card">
+        <button
+          type="button"
+          onClick={() => setTabletTreeOpen((v) => !v)}
+          aria-expanded={tabletTreeOpen}
+          className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium cursor-pointer hover:bg-muted/40 transition-colors rounded-lg"
+        >
+          <span className="flex items-center gap-2">
+            <span>AI Workflow</span>
+            <Badge variant={headerStatus.variant} className="text-[10px]">
+              {headerStatus.label}
+            </Badge>
+          </span>
+          {tabletTreeOpen ? (
+            <ChevronUp className="h-4 w-4 text-muted-foreground" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-muted-foreground" />
+          )}
+        </button>
+      </div>
+
+      {/* Balanced 3-Column Responsive SaaS Workspace */}
+      <div className="grid grid-cols-1 md:grid-cols-[265px_minmax(0,1fr)] lg:grid-cols-[260px_295px_minmax(0,1fr)] xl:grid-cols-[275px_320px_minmax(0,1fr)] gap-4 items-start">
+        {/* Left: Compact User Input */}
+        <div
+          className={cn(
+            "min-w-0",
+            mobileTab !== "inputs" && "hidden md:block",
+          )}
+        >
+          <EmailGenerationInputPanel
+            platform={platform}
+            onPlatformChange={setPlatform}
+            purpose={purpose}
+            onPurposeChange={setPurpose}
+            purposeOptions={PURPOSE_OPTIONS}
+            selectedJobId={selectedJobId}
+            onJobSelectionChange={handleJobSelectionChange}
+            jobs={jobs}
+            selectedJob={selectedJob}
+            isLoadingJobDetail={selectedJobDetailQuery.isLoading}
+            isErrorJobDetail={selectedJobDetailQuery.isError}
+            companyOverride={companyOverride}
+            onCompanyChange={setCompanyOverride}
+            roleOverride={roleOverride}
+            onRoleChange={setRoleOverride}
+            recipientName={recipientName}
+            onRecipientNameChange={(val) => {
+              manualRecipientNameRef.current = true;
+              setRecipientName(val);
+            }}
+            outreachTone={outreachTone}
+            onToneChange={handleOutreachToneChange}
+            emailLength={emailLength}
+            onEmailLengthChange={setEmailLength}
+            customInstruction={customInstruction}
+            onCustomInstructionChange={setCustomInstruction}
+            isGenerating={isGenerating}
+            hasGeneratedContent={Boolean(execution || alternatives.length > 0)}
+            execution={execution}
+            aiFeedback={aiFeedback}
+            onGenerate={handleGenerate}
+            onRetry={() => {
+              if (selectedJobId) {
+                void startStrategyRun();
+              } else {
+                void runNonJobGenerateOrRefine("generate", { parallelReferralDiscovery: false });
+              }
+            }}
+          />
+        </div>
+
+        {/* Center: AI Workflow Execution Tree */}
+        <div
+          className={cn(
+            "min-w-0 md:col-span-2 md:-order-1 lg:order-none lg:col-span-1 lg:sticky lg:top-16",
+            mobileTab !== "tree" && "hidden",
+            tabletTreeOpen ? "md:block" : "md:hidden lg:block",
+          )}
+        >
+          <StrategyExecutionTree
+            execution={execution}
+            connectionState={connectionState}
+            streamError={streamError}
+            hasLinkedJob={Boolean(selectedJobId)}
+            onReconnect={execution ? () => void reconnectStream(execution.id) : undefined}
+          />
+        </div>
+
+        {/* Right: Primary Email Composer Workspace */}
+        <div
+          className={cn(
+            "min-w-0 space-y-4",
+            mobileTab !== "composer" && "hidden md:block",
+          )}
+        >
           <Card>
-            <CardHeader>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <CardTitle>Compose Message</CardTitle>
-                    <Badge variant="outline" className="text-[10px] capitalize">
-                      {composerState}
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle className="text-sm font-semibold">Application Draft</CardTitle>
+                  {isStreaming && (
+                    <Badge variant="default" className="gap-1 text-[10px]">
+                      <Loader2 className="h-2.5 w-2.5 motion-safe:animate-spin" />
+                      Streaming
                     </Badge>
-                  </div>
-                  <CardDescription>
-                    {showEditor
-                      ? "Pick an alternative, customize recipients/subject/body, and copy or open in Gmail."
-                      : "Select your email platform and target job, then generate tailored templates alongside referral suggestions."}
-                  </CardDescription>
+                  )}
+                  {!isStreaming && execution?.status === "waiting_approval" && (
+                    <Badge variant="warning" className="gap-1 text-[10px]">
+                      <PauseCircle className="h-2.5 w-2.5" />
+                      Review Ready
+                    </Badge>
+                  )}
+                  {!isStreaming && execution?.status === "completed" && (
+                    <Badge variant="success" className="gap-1 text-[10px]">
+                      <CheckCircle2 className="h-2.5 w-2.5" />
+                      Approved
+                    </Badge>
+                  )}
+                  <EmailProviderBadge provider={effectiveProvider} />
+                  {hasManualEdits && (
+                    <Badge variant="outline" className="text-[10px]">
+                      Edited
+                    </Badge>
+                  )}
                 </div>
-                {profileCounts && (
-                  <Badge variant="secondary" className="gap-1.5 text-[11px] font-normal">
-                    <UserCheck className="h-3 w-3 text-emerald-400" />
-                    Profile ready: {profileCounts.projects} projects · {profileCounts.skills} skills
-                  </Badge>
+
+                {showEditor && (
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      onClick={handleCopyCompleteEmail}
+                      disabled={!currentSubject.trim() && !currentBody.trim()}
+                      title="Copy full email with headers"
+                    >
+                      {copiedKey === "complete-email" ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      Copy
+                    </Button>
+                  </div>
                 )}
               </div>
             </CardHeader>
 
-            <CardContent className="space-y-5">
-              {/* Step 1: Platform, Outreach Type, Linked Job */}
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div className="space-y-1.5">
-                  <Label>Email platform</Label>
-                  <Select
-                    value={platform}
-                    onValueChange={(v) => setPlatform(v as EmailPlatform)}
-                  >
-                    <SelectTrigger aria-label="Email platform">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="gmail">Gmail (Web Compose)</SelectItem>
-                      <SelectItem value="other">Other Email Client (Copy &amp; Paste)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label>Outreach type</Label>
-                  <Select value={purpose} onValueChange={(v) => setPurpose(v as OutreachPurpose)}>
-                    <SelectTrigger aria-label="Outreach type">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {PURPOSE_OPTIONS.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label>Linked job (optional)</Label>
-                  <Select
-                    value={selectedJobId || "none"}
-                    onValueChange={handleJobSelectionChange}
-                  >
-                    <SelectTrigger aria-label="Linked job">
-                      <SelectValue placeholder="Choose a saved job" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">No linked job</SelectItem>
-                      {jobs.map((job) => (
-                        <SelectItem key={job.id} value={job.id}>
-                          {job.company} — {job.role}
-                        </SelectItem>
-                      ))}
-                      {selectedJob && !jobs.some((j) => j.id === selectedJob.id) && (
-                        <SelectItem value={selectedJob.id}>
-                          {selectedJob.company} — {selectedJob.role}
-                        </SelectItem>
-                      )}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-
-              {selectedJobId && selectedJobDetailQuery.isLoading && (
-                <div className="flex items-center gap-2 rounded-lg border border-border bg-[#111114] px-3.5 py-2.5 text-xs text-muted-foreground">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                  Loading latest saved job details…
-                </div>
-              )}
-
-              {selectedJobId && selectedJobDetailQuery.isError && (
-                <Alert variant="destructive">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <AlertDescription>
-                    Could not load the selected job (it may have been deleted or belong to another account).
-                  </AlertDescription>
-                </Alert>
-              )}
-
-              {selectedJob && (
-                <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3.5 space-y-2 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
-                      <Briefcase className="h-3.5 w-3.5" />
-                      Auto-populated from saved job: {selectedJob.company} — {selectedJob.role}
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {selectedJob.location && (
-                        <Badge variant="outline" className="text-[10px]">
-                          {selectedJob.location}
-                        </Badge>
-                      )}
-                      {selectedJob.experienceLevel && (
-                        <Badge variant="outline" className="text-[10px]">
-                          {selectedJob.experienceLevel}
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-                  {selectedJob.extractedDetails?.requiredSkills &&
-                    selectedJob.extractedDetails.requiredSkills.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-muted-foreground">Detected skills:</span>
-                        {selectedJob.extractedDetails.requiredSkills.slice(0, 8).map((skill) => (
-                          <Badge key={skill} variant="secondary" className="text-[10px] py-0">
-                            {skill}
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
-                  <details className="text-muted-foreground">
-                    <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
-                      View full job description &amp; requirements sent to AI
-                    </summary>
-                    <p className="mt-1.5 max-h-36 overflow-y-auto whitespace-pre-line text-[11px] leading-relaxed">
-                      {selectedJob.description}
-                    </p>
-                  </details>
-                </div>
-              )}
-
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="composer-company">Target company</Label>
-                  <Input
-                    id="composer-company"
-                    value={companyOverride}
-                    onChange={(e) => setCompanyOverride(e.target.value)}
-                    placeholder="e.g., Linear"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="composer-role">Role</Label>
-                  <Input
-                    id="composer-role"
-                    value={roleOverride}
-                    onChange={(e) => setRoleOverride(e.target.value)}
-                    placeholder="e.g., Full-Stack Engineer"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="composer-recipient-name">Recipient name</Label>
-                  <Input
-                    id="composer-recipient-name"
-                    value={recipientName}
-                    onChange={(e) => {
-                      manualRecipientNameRef.current = true;
-                      setRecipientName(e.target.value);
-                    }}
-                    placeholder="Optional"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <Label htmlFor="composer-recipient">Recipient email (To)</Label>
-                  <div className="flex items-center gap-3">
-                    {toList.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void copy(currentRecipient.trim(), "copy-to", "Recipient email copied")
-                        }
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-300 hover:text-primary"
-                      >
-                        {copiedKey === "copy-to" ? (
-                          <Check className="h-3 w-3 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        Copy Recipient Email
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowCcBcc((prev) => !prev)}
-                      className="text-[11px] font-medium text-primary hover:underline"
-                    >
-                      {showCcBcc ? "Hide CC / BCC" : "+ Show CC / BCC"}
-                    </button>
-                  </div>
-                </div>
-                <Input
-                  id="composer-recipient"
-                  type="email"
-                  placeholder="hiring@company.com (optional — or select a referral below)"
-                  {...register("recipientEmail", {
-                    onChange: () => {
-                      manualRecipientEmailRef.current = true;
-                      setGmailUrlWarning(null);
-                    },
-                  })}
-                />
-                <FormFieldError message={errors.recipientEmail?.message} />
-                {showCcBcc && (
-                  <div className="grid gap-3 pt-1 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between">
-                        <Label htmlFor="composer-cc" className="text-xs text-muted-foreground">
-                          CC (comma-separated)
-                        </Label>
-                        {ccList.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => void copy(ccList.join(", "), "copy-cc", "CC copied")}
-                            className="inline-flex items-center gap-1 text-[11px] text-zinc-300 hover:text-primary"
-                          >
-                            {copiedKey === "copy-cc" ? (
-                              <Check className="h-3 w-3 text-emerald-400" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            Copy CC
-                          </button>
-                        )}
-                      </div>
-                      <Input
-                        id="composer-cc"
-                        value={ccInput}
-                        onChange={(e) => {
-                          setCcInput(e.target.value);
-                          setGmailUrlWarning(null);
-                        }}
-                        placeholder="recruiter@company.com"
-                        className="text-xs"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between">
-                        <Label htmlFor="composer-bcc" className="text-xs text-muted-foreground">
-                          BCC (comma-separated)
-                        </Label>
-                        {bccList.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => void copy(bccList.join(", "), "copy-bcc", "BCC copied")}
-                            className="inline-flex items-center gap-1 text-[11px] text-zinc-300 hover:text-primary"
-                          >
-                            {copiedKey === "copy-bcc" ? (
-                              <Check className="h-3 w-3 text-emerald-400" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            Copy BCC
-                          </button>
-                        )}
-                      </div>
-                      <Input
-                        id="composer-bcc"
-                        value={bccInput}
-                        onChange={(e) => {
-                          setBccInput(e.target.value);
-                          setGmailUrlWarning(null);
-                        }}
-                        placeholder="Optional"
-                        className="text-xs"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="composer-instruction">Custom focus (optional)</Label>
-                <Input
-                  id="composer-instruction"
-                  value={customInstruction}
-                  onChange={(e) => setCustomInstruction(e.target.value)}
-                  placeholder="e.g., Focus on backend API work and product ownership"
-                  maxLength={500}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label>Writing tone</Label>
-                <OutreachToneSelector value={outreachTone} onChange={handleOutreachToneChange} />
-              </div>
-
-              {/* Primary CTA: Generate Mail + parallel Referral Discovery */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-                <p className="text-xs text-muted-foreground">
-                  {showEditor
-                    ? "Regenerate anytime or adjust recipients from suggested referrals."
-                    : "Generates 3 tailored email templates and searches matching referral contacts in parallel."}
-                </p>
-                <Button
-                  type="button"
-                  onClick={handleGenerate}
-                  disabled={isGenerating}
-                >
-                  {isGenerating ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : alternatives.length > 0 ? (
-                    <RefreshCw className="h-4 w-4" />
-                  ) : (
-                    <Sparkles className="h-4 w-4" />
-                  )}
-                  {isGenerating
-                    ? "Generating Templates…"
-                    : alternatives.length > 0
-                      ? "Regenerate Mail"
-                      : "Generate Mail"}
-                </Button>
-              </div>
-
-              {aiFeedback && (
-                <Alert variant="destructive">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
-                    <AlertDescription>{aiFeedback}</AlertDescription>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 text-xs"
-                      disabled={isGenerating}
-                      onClick={() =>
-                        void runGenerateOrRefine("generate", { parallelReferralDiscovery: false })
-                      }
-                    >
-                      Retry
-                    </Button>
-                  </div>
-                </Alert>
-              )}
-
+            <CardContent className="space-y-4 pt-0">
               {pendingOverwrite && (
-                <Alert className="border-amber-500/35 bg-amber-500/10 text-amber-100">
-                  <AlertCircle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+                <Alert className="border-amber-500/35 bg-amber-500/10">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-amber-500 mt-0.5" />
                   <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
-                    <AlertDescription className="text-amber-100">
+                    <AlertDescription className="text-xs text-foreground">
                       {pendingOverwrite.label}
                     </AlertDescription>
                     <div className="flex items-center gap-2">
@@ -931,187 +1157,288 @@ export function EmailComposerView() {
                 </Alert>
               )}
 
-              {/* Step 2: AI Generated Editor + Copy Actions + Open in Gmail */}
+              {!showEditor && (
+                <EmptyState
+                  icon={Mail}
+                  title={isStarting ? "Preparing workflow…" : "Your email draft will appear here"}
+                  description={
+                    selectedJob
+                      ? `Click Generate Mail to analyze ${selectedJob.role} at ${selectedJob.company}, match your profile evidence, find referrals, and stream your email.`
+                      : "Select a saved job or fill in company details on the left, then click Generate Mail."
+                  }
+                />
+              )}
+
               {showEditor && (
-                <div className="space-y-5 border-t border-border pt-5">
+                <div className="space-y-4">
+                  {selectedJob && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Auto-populated from saved job: {selectedJob.company} — {selectedJob.role}
+                    </p>
+                  )}
+
                   {alternatives.length > 0 && (
-                    <div className="space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Label>Select an alternative</Label>
-                        <EmailProviderBadge provider={generatedProvider} />
-                      </div>
-                      <div className="grid gap-3 md:grid-cols-3">
-                        {alternatives.map((alt) => (
-                          <button
-                            key={alt.id}
-                            type="button"
-                            onClick={() => selectAlternative(alt)}
-                            className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
-                              selectedAltId === alt.id
-                                ? "border-primary bg-primary/10"
-                                : "border-border bg-[#111114] hover:border-zinc-600"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2 mb-1">
-                              <span className="text-xs font-semibold text-foreground">{alt.label}</span>
-                              <Badge variant="secondary" className="text-[10px] py-0 tabular-nums">
-                                {alt.wordCount}w
-                              </Badge>
-                            </div>
-                            {alt.subject && (
-                              <p className="truncate text-[11px] font-medium text-zinc-300 mb-1">
-                                {alt.subject}
-                              </p>
-                            )}
-                            <p className="line-clamp-3 text-[11px] text-muted-foreground leading-relaxed">
-                              {alt.body}
-                            </p>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {generatedMeta && (
-                    <div className="rounded-lg border border-border bg-[#111114] p-4 space-y-3 text-xs">
-                      {generatedMeta.usedProjects.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-muted-foreground">Projects used:</span>
-                          {generatedMeta.usedProjects.map((name) => (
-                            <Badge key={name} variant="secondary" className="text-[10px]">
-                              {name}
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      {alternatives.map((alt) => (
+                        <button
+                          key={alt.id}
+                          type="button"
+                          onClick={() => selectAlternative(alt)}
+                          className={cn(
+                            "rounded-lg border p-2.5 text-left transition-colors cursor-pointer",
+                            selectedAltId === alt.id
+                              ? "border-primary bg-primary/10"
+                              : "border-border bg-muted/30 hover:border-border/80 hover:bg-muted/50",
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <span className="text-xs font-medium text-foreground">{alt.label}</span>
+                            <Badge variant="secondary" className="text-[10px] py-0 tabular-nums">
+                              {alt.wordCount}w
                             </Badge>
-                          ))}
-                        </div>
-                      )}
-
-                      {generatedMeta.selectedLinks.length > 0 && (
-                        <div className="space-y-1">
-                          <span className="text-muted-foreground">Selected links:</span>
-                          <div className="flex flex-wrap gap-2">
-                            {generatedMeta.selectedLinks.map((lnk) => {
-                              const safe = getSafeExternalUrl(lnk.url);
-                              return safe ? (
-                                <a
-                                  key={lnk.url}
-                                  href={safe}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-primary hover:underline"
-                                >
-                                  {lnk.label}
-                                  <ExternalLink className="h-3 w-3" />
-                                </a>
-                              ) : null;
-                            })}
                           </div>
-                        </div>
-                      )}
-
-                      {generatedMeta.relevanceMap.length > 0 && (
-                        <div className="space-y-1">
-                          <span className="text-muted-foreground">Requirement matching:</span>
-                          <div className="flex flex-wrap gap-1.5">
-                            {generatedMeta.relevanceMap.map((item) => (
-                              <Badge
-                                key={item.requirement}
-                                variant={item.evidence ? "success" : "outline"}
-                                className="text-[10px]"
-                              >
-                                {item.requirement}
-                                {item.evidence ? ` → ${item.evidence}` : " (not in profile)"}
-                              </Badge>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {generatedWarnings.length > 0 && (
-                        <div className="space-y-0.5 border-t border-border/70 pt-2 text-[11px] text-amber-200/90">
-                          <p className="font-medium text-amber-200">Quality checks:</p>
-                          {generatedWarnings.slice(0, 3).map((warning) => (
-                            <p key={warning}>• {warning}</p>
-                          ))}
-                        </div>
-                      )}
-
-                      {generatedOmittedFacts.length > 0 && (
-                        <div className="space-y-0.5 border-t border-border/70 pt-2 text-[11px] text-zinc-400">
-                          <p className="font-medium text-zinc-300">Omitted unverified or optional items:</p>
-                          {generatedOmittedFacts.slice(0, 2).map((fact) => (
-                            <p key={fact}>• {fact}</p>
-                          ))}
-                        </div>
-                      )}
+                          <p className="line-clamp-2 text-[11px] text-muted-foreground leading-relaxed">
+                            {alt.body}
+                          </p>
+                        </button>
+                      ))}
                     </div>
                   )}
 
+                  {/* Mail Envelope Header (To / CC / BCC / Subject) */}
+                  <div className="rounded-lg border border-border bg-background/60 divide-y divide-border/70">
+                    <div className="flex items-center gap-2 px-3 py-1.5">
+                      <Label
+                        htmlFor="composer-recipient"
+                        className="w-14 shrink-0 text-xs text-muted-foreground"
+                      >
+                        To
+                      </Label>
+                      <Input
+                        id="composer-recipient"
+                        type="email"
+                        placeholder="hiring@company.com"
+                        className="h-7 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+                        {...register("recipientEmail", {
+                          onChange: () => {
+                            manualRecipientEmailRef.current = true;
+                            setHasManualEdits(true);
+                            hasManualEditsRef.current = true;
+                            setGmailUrlWarning(null);
+                          },
+                        })}
+                      />
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {toList.length > 0 && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-1.5 text-[11px]"
+                            onClick={() =>
+                              void copy(currentRecipient.trim(), "copy-to", "Recipient copied")
+                            }
+                            title="Copy recipient email"
+                            aria-label="Copy recipient email"
+                          >
+                            {copiedKey === "copy-to" ? (
+                              <Check className="h-3 w-3 text-emerald-500" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                          </Button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowCcBcc((prev) => !prev)}
+                          className="text-[11px] font-medium text-muted-foreground hover:text-foreground px-1 cursor-pointer"
+                        >
+                          {showCcBcc ? "Hide CC/BCC" : "CC/BCC"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {showCcBcc && (
+                      <>
+                        <div className="flex items-center gap-2 px-3 py-1.5">
+                          <Label
+                            htmlFor="composer-cc"
+                            className="w-14 shrink-0 text-xs text-muted-foreground"
+                          >
+                            CC
+                          </Label>
+                          <Input
+                            id="composer-cc"
+                            value={ccInput}
+                            onChange={(e) => {
+                              setCcInput(e.target.value);
+                              setHasManualEdits(true);
+                              hasManualEditsRef.current = true;
+                              setGmailUrlWarning(null);
+                            }}
+                            placeholder="recruiter@company.com"
+                            className="h-7 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+                          />
+                          {ccList.length > 0 && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 px-1.5 text-[11px]"
+                              onClick={() =>
+                                void copy(ccList.join(", "), "copy-cc", "CC copied")
+                              }
+                              title="Copy CC recipients"
+                              aria-label="Copy CC recipients"
+                            >
+                              {copiedKey === "copy-cc" ? (
+                                <Check className="h-3 w-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                            </Button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 px-3 py-1.5">
+                          <Label
+                            htmlFor="composer-bcc"
+                            className="w-14 shrink-0 text-xs text-muted-foreground"
+                          >
+                            BCC
+                          </Label>
+                          <Input
+                            id="composer-bcc"
+                            value={bccInput}
+                            onChange={(e) => {
+                              setBccInput(e.target.value);
+                              setHasManualEdits(true);
+                              hasManualEditsRef.current = true;
+                              setGmailUrlWarning(null);
+                            }}
+                            placeholder="Optional"
+                            className="h-7 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+                          />
+                          {bccList.length > 0 && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 px-1.5 text-[11px]"
+                              onClick={() =>
+                                void copy(bccList.join(", "), "copy-bcc", "BCC copied")
+                              }
+                              title="Copy BCC recipients"
+                              aria-label="Copy BCC recipients"
+                            >
+                              {copiedKey === "copy-bcc" ? (
+                                <Check className="h-3 w-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                            </Button>
+                          )}
+                        </div>
+                      </>
+                    )}
+
+                    <div className="flex items-center gap-2 px-3 py-1.5">
+                      <Label
+                        htmlFor="composer-subject"
+                        className="w-14 shrink-0 text-xs text-muted-foreground"
+                      >
+                        Subject
+                      </Label>
+                      <Input
+                        id="composer-subject"
+                        placeholder="Email subject line"
+                        className="h-7 border-0 bg-transparent px-1 text-xs font-medium shadow-none focus-visible:ring-0"
+                        {...register("subject", {
+                          onChange: () => {
+                            setHasManualEdits(true);
+                            hasManualEditsRef.current = true;
+                            setGmailUrlWarning(null);
+                            setComposerState("editing");
+                          },
+                        })}
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 px-1.5 text-[11px]"
+                        onClick={() =>
+                          void copy(currentSubject, "copy-subject", "Subject copied")
+                        }
+                        title="Copy subject"
+                        aria-label="Copy subject"
+                      >
+                        {copiedKey === "copy-subject" ? (
+                          <Check className="h-3 w-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+
+                  <FormFieldError message={errors.recipientEmail?.message} />
+                  <FormFieldError message={errors.subject?.message} />
+
+                  {alternativeSubjects.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-muted-foreground">Subject ideas:</span>
+                      {alternativeSubjects.map((altSub) => (
+                        <button
+                          key={altSub}
+                          type="button"
+                          onClick={() => {
+                            setValue("subject", altSub, { shouldValidate: false });
+                            setHasManualEdits(true);
+                            hasManualEditsRef.current = true;
+                          }}
+                          className="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary/40 hover:text-foreground cursor-pointer transition-colors"
+                        >
+                          {altSub}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Refinement Actions */}
                   <RefinementActionBar
                     channel="email"
                     disabled={isGenerating}
                     activeAction={activeAction}
                     hasBody={Boolean(currentBody.trim())}
                     hasSubject={Boolean(currentSubject.trim())}
-                    onRefine={(action) => void runGenerateOrRefine(action)}
+                    onRefine={(action) => void runNonJobGenerateOrRefine(action)}
                   />
 
+                  {/* Comfortable Editorial Body Canvas */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <Label htmlFor="composer-subject">Subject *</Label>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 text-xs"
-                        onClick={() => void copy(currentSubject, "copy-subject", "Subject copied")}
-                      >
-                        {copiedKey === "copy-subject" ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        {copiedKey === "copy-subject" ? "Copied" : "Copy Subject"}
-                      </Button>
-                    </div>
-                    <Input
-                      id="composer-subject"
-                      placeholder="Subject line"
-                      {...register("subject", {
-                        onChange: () => {
-                          setHasManualEdits(true);
-                          setGmailUrlWarning(null);
-                          setComposerState("editing");
-                        },
-                      })}
-                    />
-                    <FormFieldError message={errors.subject?.message} />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <Label htmlFor="composer-body">Email body *</Label>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 text-xs"
-                        onClick={() => void copy(currentBody, "copy-body", "Email body copied")}
-                      >
-                        {copiedKey === "copy-body" ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        {copiedKey === "copy-body" ? "Copied" : "Copy Email Body"}
-                      </Button>
+                      <Label htmlFor="composer-body" className="text-xs text-muted-foreground">
+                        Message body
+                      </Label>
+                      {isStreaming && (
+                        <span className="text-[11px] text-primary">
+                          Receiving streamed text…
+                        </span>
+                      )}
                     </div>
                     <Textarea
                       id="composer-body"
-                      rows={11}
-                      className="font-mono text-[13px] leading-relaxed"
+                      rows={13}
+                      className="min-h-[300px] resize-y p-3.5 text-sm leading-6 text-foreground"
+                      placeholder={
+                        isStreaming
+                          ? "Streaming tailored email…"
+                          : "Your email draft will appear here"
+                      }
                       {...register("body", {
                         onChange: () => {
                           setHasManualEdits(true);
+                          hasManualEditsRef.current = true;
                           setGmailUrlWarning(null);
                           setComposerState("editing");
                         },
@@ -1120,310 +1447,241 @@ export function EmailComposerView() {
                     <FormFieldError message={errors.body?.message} />
                   </div>
 
+                  {generatedWarnings.length > 0 && (
+                    <Alert className="border-amber-500/30 bg-amber-500/10">
+                      <AlertCircle className="h-4 w-4 shrink-0 text-amber-500 mt-0.5" />
+                      <AlertTitle className="text-xs font-semibold">Quality Notes</AlertTitle>
+                      <AlertDescription className="text-[11px] text-muted-foreground space-y-0.5">
+                        {generatedWarnings.slice(0, 3).map((w) => (
+                          <p key={w}>• {w}</p>
+                        ))}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {generatedMeta && generatedMeta.usedProjects.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-muted-foreground">Projects referenced:</span>
+                      {generatedMeta.usedProjects.map((name) => (
+                        <Badge key={name} variant="secondary" className="text-[10px]">
+                          {name}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+
+                  {generatedOmittedFacts.length > 0 && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Unverified items omitted: {generatedOmittedFacts.slice(0, 2).join("; ")}
+                    </p>
+                  )}
+
                   {gmailUrlWarning && (
-                    <Alert className="border-amber-500/35 bg-amber-500/10 text-amber-100">
-                      <AlertCircle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
-                      <AlertTitle className="text-amber-100">Gmail URL limit reached</AlertTitle>
-                      <AlertDescription className="text-amber-200/90">
+                    <Alert className="border-amber-500/35 bg-amber-500/10">
+                      <AlertCircle className="h-4 w-4 shrink-0 text-amber-500 mt-0.5" />
+                      <AlertTitle className="text-xs">Gmail URL limit reached</AlertTitle>
+                      <AlertDescription className="text-xs text-muted-foreground">
                         {gmailUrlWarning}
                       </AlertDescription>
                     </Alert>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-                    <p className="text-xs text-muted-foreground">
-                      Mitraa does not send emails automatically. Review, copy, or open in Gmail to send manually.
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
+                  {/* Human Approval Gate */}
+                  {execution?.finalReview && (
+                    <div className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-semibold text-foreground">
+                            Review &amp; Strategy Approval
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            Confirm your draft and optionally update the job application status.
+                          </p>
+                        </div>
+                        <Badge
+                          variant={
+                            execution.finalReview.approvalStatus === "approved"
+                              ? "success"
+                              : execution.finalReview.approvalStatus === "rejected"
+                                ? "destructive"
+                                : "warning"
+                          }
+                          className="text-[10px]"
+                        >
+                          {execution.finalReview.approvalStatus === "approved"
+                            ? "Approved"
+                            : execution.finalReview.approvalStatus === "rejected"
+                              ? "Revision requested"
+                              : "Waiting for approval"}
+                        </Badge>
+                      </div>
+
+                      <div className="grid gap-2.5 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <Label htmlFor="strategy-job-status" className="text-[11px]">
+                            Job status on approval
+                          </Label>
+                          <Select
+                            value={updateJobStatus}
+                            onValueChange={(v) => setUpdateJobStatus(v as JobStatus)}
+                          >
+                            <SelectTrigger id="strategy-job-status" className="h-8 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {JOB_STATUS_VALUES.map((st) => (
+                                <SelectItem key={st} value={st}>
+                                  {st.replace(/_/g, " ")}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor="strategy-review-notes" className="text-[11px]">
+                            Note (optional)
+                          </Label>
+                          <Input
+                            id="strategy-review-notes"
+                            value={reviewerNotes}
+                            onChange={(e) => setReviewerNotes(e.target.value)}
+                            placeholder="e.g., Added referral in CC"
+                            className="h-8 text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 text-xs"
+                          disabled={isApproving}
+                          onClick={() => void handleApproveDecision("reject")}
+                        >
+                          <XCircle className="h-3.5 w-3.5 text-destructive" />
+                          Request Changes
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-7 text-xs"
+                          disabled={isApproving}
+                          onClick={() => void handleApproveDecision("approve")}
+                        >
+                          {isApproving ? (
+                            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          Approve &amp; Save
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Bottom Action Area */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
+                        className="h-8 text-xs"
                         onClick={() =>
-                          void copy(currentRecipient.trim(), "footer-to", "Recipient email copied")
+                          void copy(currentSubject, "copy-subject-footer", "Subject copied")
                         }
-                        disabled={!currentRecipient.trim()}
+                        disabled={!currentSubject.trim()}
                       >
-                        {copiedKey === "footer-to" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                        Copy Recipient Email
+                        {copiedKey === "copy-subject-footer" ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        Copy Subject
                       </Button>
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => void copy(ccList.join(", "), "footer-cc", "CC copied")}
-                        disabled={ccList.length === 0}
+                        className="h-8 text-xs"
+                        onClick={() =>
+                          void copy(currentBody, "copy-body-footer", "Email body copied")
+                        }
+                        disabled={!currentBody.trim()}
                       >
-                        {copiedKey === "footer-cc" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                        Copy CC
+                        {copiedKey === "copy-body-footer" ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        Copy Body
                       </Button>
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => void copy(bccList.join(", "), "footer-bcc", "BCC copied")}
-                        disabled={bccList.length === 0}
-                      >
-                        {copiedKey === "footer-bcc" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                        Copy BCC
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
+                        className="h-8 text-xs"
                         onClick={handleCopyCompleteEmail}
                         disabled={!currentSubject.trim() && !currentBody.trim()}
                       >
                         {copiedKey === "complete-email" ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
                         ) : (
                           <Copy className="h-3.5 w-3.5" />
                         )}
                         Copy Complete Email
                       </Button>
-                      {platform === "gmail" && (
-                        <Button
-                          type="button"
-                          onClick={handleOpenInGmail}
-                          disabled={!currentSubject.trim() && !currentBody.trim()}
-                        >
-                          <ExternalLink className="h-4 w-4" />
-                          Open in Gmail
-                        </Button>
-                      )}
                     </div>
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </div>
 
-        {/* Right Column: Parallel Suggested Referral Contacts + LinkedIn + Company Lookup */}
-        <div className="space-y-6 h-fit">
-          <Card>
-            <CardHeader className="pb-3">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Users className="h-4 w-4 text-primary" />
-                    Suggested Referral Contacts
-                  </CardTitle>
-                  <CardDescription>
-                    Matching contacts from your saved referrals for{" "}
-                    {searchedCompanyLabel || activeCompany || "the target company"}. Select To, CC, or BCC explicitly.
-                  </CardDescription>
-                </div>
-                {activeCompany && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs shrink-0"
-                    disabled={isDiscoveringReferrals}
-                    onClick={() =>
-                      void runReferralDiscovery(
-                        activeCompany,
-                        activeRole,
-                        selectedJobId || undefined,
-                      )
-                    }
-                  >
-                    {isDiscoveringReferrals ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3 w-3" />
-                    )}
-                    Find
-                  </Button>
-                )}
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {isDiscoveringReferrals ? (
-                <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                  Searching matching referral contacts…
-                </div>
-              ) : referralError ? (
-                <Alert variant="destructive">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <div className="space-y-2">
-                    <AlertDescription>{referralError}</AlertDescription>
-                    {activeCompany && (
+                    {platform === "gmail" && (
                       <Button
                         type="button"
                         size="sm"
-                        variant="outline"
-                        className="h-7 text-xs"
-                        onClick={() =>
-                          void runReferralDiscovery(
-                            activeCompany,
-                            activeRole,
-                            selectedJobId || undefined,
-                          )
-                        }
+                        className="h-8 text-xs"
+                        onClick={handleOpenInGmail}
+                        disabled={!currentSubject.trim() && !currentBody.trim()}
                       >
-                        Retry Referral Lookup
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open in Gmail Compose
                       </Button>
                     )}
                   </div>
-                </Alert>
-              ) : !hasSearchedReferrals ? (
-                <EmptyState
-                  icon={Mail}
-                  title="Ready to match referrals"
-                  description="Select a job or company and click Generate Mail to discover matching referral contacts alongside your email draft."
-                />
-              ) : referralSuggestions.length === 0 ? (
-                <EmptyState
-                  icon={Users}
-                  title="No matching referrals found"
-                  description={
-                    searchedCompanyLabel
-                      ? `No saved referral contacts matched ${searchedCompanyLabel}. You can still send via company contact email or add a referral.`
-                      : "Add referral contacts to get company suggestions here."
-                  }
-                  action={
-                    <Button size="sm" variant="outline" asChild>
-                      <Link href="/referrals">Manage Referrals</Link>
-                    </Button>
-                  }
-                />
-              ) : (
-                <div className="space-y-3">
-                  {referralSuggestions.map((contact) => {
-                    const assigned = getEmailAssignmentField(contact.email, {
-                      to: currentRecipient,
-                      cc: ccInput,
-                      bcc: bccInput,
-                    });
-                    const contactLinkedIn = getSafeLinkedInProfileUrl(contact.linkedinUrl);
-                    const canShowLinkedInActions = Boolean(userLinkedInUrl && contactLinkedIn);
-
-                    return (
-                      <div
-                        key={contact.id}
-                        className="rounded-lg border border-border bg-[#111114] p-3.5 space-y-2.5 text-xs"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0 space-y-0.5">
-                            <p className="font-semibold text-foreground truncate">{contact.name}</p>
-                            <p className="text-[11px] text-zinc-400 truncate">
-                              {contact.designation
-                                ? `${contact.designation} · ${contact.company}`
-                                : contact.company}
-                            </p>
-                          </div>
-                          <Badge
-                            variant={contact.matchType === "exact_company" ? "success" : "secondary"}
-                            className="text-[10px]"
-                          >
-                            {contact.matchType === "exact_company"
-                              ? "Exact company match"
-                              : "Company match"}
-                          </Badge>
-                        </div>
-
-                        {contact.email ? (
-                          <p className="font-mono text-[11px] text-orange-300 truncate">
-                            {contact.email}
-                          </p>
-                        ) : (
-                          <p className="text-[11px] text-muted-foreground">
-                            No email saved for this contact.
-                          </p>
-                        )}
-
-                        {contactLinkedIn && (
-                          <p className="text-[11px] text-sky-300 truncate">{contactLinkedIn}</p>
-                        )}
-
-                        {contact.email && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                            {(["to", "cc", "bcc"] as const).map((field) => (
-                              <Button
-                                key={field}
-                                type="button"
-                                size="sm"
-                                variant={assigned === field ? "default" : "outline"}
-                                className="h-6 px-2.5 text-[10px] uppercase"
-                                onClick={() => handleAssignContactEmail(contact.email!, field)}
-                              >
-                                {assigned === field ? `✓ ${field}` : `+ ${field}`}
-                              </Button>
-                            ))}
-                          </div>
-                        )}
-
-                        {canShowLinkedInActions && contactLinkedIn && (
-                          <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="h-6 px-2 text-[10px]"
-                              asChild
-                            >
-                              <a
-                                href={contactLinkedIn}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                <Linkedin className="h-3 w-3" />
-                                Open LinkedIn Profile
-                              </a>
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="h-6 px-2 text-[10px]"
-                              onClick={() =>
-                                void copy(
-                                  buildLinkedInReferralNote({
-                                    contactName: contact.name,
-                                    company: contact.company,
-                                    role: activeRole,
-                                    candidateName,
-                                  }),
-                                  `li-msg-${contact.id}`,
-                                  "LinkedIn message copied — paste it manually on their profile",
-                                )
-                              }
-                            >
-                              {copiedKey === `li-msg-${contact.id}` ? (
-                                <Check className="h-3 w-3 text-emerald-400" />
-                              ) : (
-                                <Copy className="h-3 w-3" />
-                              )}
-                              Copy LinkedIn Message
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  {!userLinkedInUrl && (
-                    <p className="text-[11px] text-muted-foreground">
-                      Tip: Save your own LinkedIn URL in{" "}
-                      <Link href="/profile" className="text-primary hover:underline">
-                        Career Profile
-                      </Link>{" "}
-                      to unlock quick LinkedIn profile &amp; message actions here.
-                    </p>
-                  )}
                 </div>
               )}
             </CardContent>
           </Card>
 
-          <ContactDiscoveryPanel
-            company={activeCompany}
-            jobId={selectedJobId || undefined}
+          <ComposerReferralsSection
+            referralsTitle="Suggested Referral Contacts"
+            activeTab={rightBottomTab}
+            onTabChange={setRightBottomTab}
+            activeCompany={activeCompany}
+            activeRole={activeRole}
+            selectedJobId={selectedJobId}
             jobUrl={selectedJob?.jobUrl ?? null}
-            onSelectRecipient={(email, mode) => {
+            searchedCompanyLabel={searchedCompanyLabel}
+            isDiscoveringReferrals={isDiscoveringReferrals}
+            hasSearchedReferrals={hasSearchedReferrals}
+            referralError={referralError}
+            referralSuggestions={referralSuggestions}
+            currentRecipient={currentRecipient}
+            ccInput={ccInput}
+            bccInput={bccInput}
+            userLinkedInUrl={userLinkedInUrl}
+            candidateName={candidateName}
+            copiedKey={copiedKey}
+            onCopy={copy}
+            onFindReferrals={() =>
+              void runReferralDiscovery(
+                activeCompany,
+                activeRole,
+                selectedJobId || undefined,
+              )
+            }
+            onAssignContactEmail={handleAssignContactEmail}
+            onSelectDiscoveredRecipient={(email, mode) => {
               const updated = assignEmailToField({
                 email,
                 targetField: mode,
@@ -1437,6 +1695,7 @@ export function EmailComposerView() {
               setValue("recipientEmail", updated.to, { shouldValidate: false });
               setCcInput(updated.cc);
               setBccInput(updated.bcc);
+              setShowCcBcc(true);
               setGmailUrlWarning(null);
               toast.success(`Added ${email} to ${mode.toUpperCase()}.`);
             }}

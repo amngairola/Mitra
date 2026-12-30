@@ -1,4 +1,4 @@
-import { isTransientDatabaseError } from "@applyflow/database";
+import { isTransientDatabaseError, Prisma } from "@applyflow/database";
 import type { ApiErrorResponse } from "@applyflow/shared";
 import type { ErrorRequestHandler } from "express";
 import multer from "multer";
@@ -77,6 +77,42 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     };
     res.status(err.statusCode).json(response);
     return;
+  }
+
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === "P2021" || err.code === "P2022") {
+      console.error(`[prisma.schema_mismatch] code=${err.code} message=${err.message}`);
+      const response: ApiErrorResponse = {
+        error: {
+          code: "DATABASE_SCHEMA_OUTDATED",
+          message: "Service is temporarily unavailable while database updates are applied.",
+        },
+      };
+      res.status(503).json(response);
+      return;
+    }
+
+    if (err.code === "P2002") {
+      const response: ApiErrorResponse = {
+        error: {
+          code: "CONFLICT",
+          message: "A conflicting record already exists.",
+        },
+      };
+      res.status(409).json(response);
+      return;
+    }
+
+    if (err.code === "P2003" || err.code === "P2025") {
+      const response: ApiErrorResponse = {
+        error: {
+          code: err.code === "P2025" ? "NOT_FOUND" : "INVALID_REFERENCE",
+          message: "The referenced resource does not exist or is no longer available.",
+        },
+      };
+      res.status(404).json(response);
+      return;
+    }
   }
 
   if (isServiceUnavailableError(err)) {

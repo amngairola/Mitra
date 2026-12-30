@@ -21,6 +21,11 @@ export const queryKeys = {
     status: ["gmail", "status"] as const,
     logs: ["gmail", "logs"] as const,
   },
+  strategy: {
+    all: ["strategy"] as const,
+    list: (jobId?: string) => ["strategy", "list", jobId ?? "all"] as const,
+    detail: (executionId: string) => ["strategy", "detail", executionId] as const,
+  },
   composio: {
     status: ["composio", "status"] as const,
     gmailStatus: ["composio", "gmail-status"] as const,

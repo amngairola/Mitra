@@ -44,10 +44,10 @@ export function OutreachToneSelector({
               "rounded-lg border px-3 py-2 text-left transition-all cursor-pointer",
               active
                 ? "border-primary/60 bg-primary/12 text-foreground shadow-sm"
-                : "border-border bg-[#111114] text-zinc-300 hover:border-[#363640] hover:bg-secondary/60",
+                : "border-border bg-muted/35 text-foreground/85 hover:border-border/80 hover:bg-secondary/60",
             )}
           >
-            <p className={cn("text-xs font-medium leading-tight", active && "text-orange-300")}>
+            <p className={cn("text-xs font-medium leading-tight", active && "text-primary")}>
               {option.label}
             </p>
             <p className="mt-0.5 text-[10px] text-muted-foreground leading-snug">
@@ -66,7 +66,7 @@ export function EmailProviderBadge({ provider }: { provider: EmailProvider | nul
     return (
       <Badge
         variant="secondary"
-        className="border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-[10px] font-medium"
+        className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium"
       >
         <Sparkles className="mr-1 h-2.5 w-2.5" />
         Qwen3 generated
@@ -76,7 +76,7 @@ export function EmailProviderBadge({ provider }: { provider: EmailProvider | nul
   return (
     <Badge
       variant="secondary"
-      className="border-amber-500/30 bg-amber-500/10 text-amber-200 text-[10px] font-medium"
+      className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-200 text-[10px] font-medium"
     >
       <Sparkles className="mr-1 h-2.5 w-2.5" />
       Gemini fallback generated
@@ -121,7 +121,7 @@ export function RefinementActionBar({
             disabled={isItemDisabled}
             onClick={() => onRefine(item.action)}
           >
-            {isLoading && <Loader2 className="h-3 w-3 animate-spin" />}
+            {isLoading && <Loader2 className="h-3 w-3 motion-safe:animate-spin" />}
             {item.label}
           </Button>
         );

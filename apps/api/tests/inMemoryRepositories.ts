@@ -28,6 +28,8 @@ import type {
   RefreshTokenEntity,
   ResumeEntity,
   SkillEntity,
+  StrategyExecutionEntity,
+  StrategyExecutionRepository,
   UserEntity,
   UserProfileEntity,
 } from "../src/repositories/contracts.js";
@@ -106,6 +108,7 @@ export function createInMemoryStores() {
   const discoveredContacts: DiscoveredContactEntity[] = [];
   const publicProfiles: PublicProfileEntity[] = [];
   const publicProfileRedirects: PublicProfileSlugRedirectEntity[] = [];
+  const strategyExecutions: StrategyExecutionEntity[] = [];
 
   const authRepository: AuthRepository = {
     async findUserByEmail(email) {
@@ -941,6 +944,69 @@ export function createInMemoryStores() {
     },
   };
 
+  const strategyExecutionRepository: StrategyExecutionRepository = {
+    async create(input) {
+      const now = new Date();
+      const created: StrategyExecutionEntity = {
+        id: input.id ?? id("strat"),
+        userId: input.userId,
+        jobId: input.jobId,
+        threadId: input.threadId,
+        company: input.company,
+        role: input.role,
+        status: input.status,
+        currentStep: input.currentStep,
+        snapshot: structuredClone(input.snapshot),
+        errorMessage: null,
+        totalDurationMs: null,
+        completedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      strategyExecutions.push(created);
+      return structuredClone(created);
+    },
+    async findByIdAndUser(executionId, userId) {
+      const found = strategyExecutions.find(
+        (item) => item.id === executionId && item.userId === userId,
+      );
+      return found ? structuredClone(found) : null;
+    },
+    async findActiveByUserAndJob(userId, jobId) {
+      const matches = strategyExecutions
+        .filter((item) => item.userId === userId && item.jobId === jobId && item.status === "running")
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      return matches[0] ? structuredClone(matches[0]) : null;
+    },
+    async findLatestByUserAndJob(userId, jobId) {
+      const matches = strategyExecutions
+        .filter((item) => item.userId === userId && item.jobId === jobId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      return matches[0] ? structuredClone(matches[0]) : null;
+    },
+    async listByUser(userId, limit = 15, jobId) {
+      return strategyExecutions
+        .filter((item) => item.userId === userId && (!jobId || item.jobId === jobId))
+        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+        .slice(0, limit)
+        .map((item) => structuredClone(item));
+    },
+    async update(executionId, userId, data) {
+      const found = strategyExecutions.find(
+        (item) => item.id === executionId && item.userId === userId,
+      );
+      if (!found) return null;
+      if (data.status !== undefined) found.status = data.status;
+      if (data.currentStep !== undefined) found.currentStep = data.currentStep;
+      if (data.snapshot !== undefined) found.snapshot = structuredClone(data.snapshot);
+      if (data.errorMessage !== undefined) found.errorMessage = data.errorMessage;
+      if (data.totalDurationMs !== undefined) found.totalDurationMs = data.totalDurationMs;
+      if (data.completedAt !== undefined) found.completedAt = data.completedAt;
+      found.updatedAt = new Date();
+      return structuredClone(found);
+    },
+  };
+
   return {
     users,
     refreshTokens,
@@ -952,6 +1018,7 @@ export function createInMemoryStores() {
     discoveredContacts,
     publicProfiles,
     publicProfileRedirects,
+    strategyExecutions,
     authRepository,
     profileRepository,
     jobsRepository,
@@ -960,5 +1027,6 @@ export function createInMemoryStores() {
     composioRepository,
     publicProfileRepository,
     discoveredContactRepository,
+    strategyExecutionRepository,
   };
 }

@@ -92,6 +92,7 @@ model User {
   gmailConnection   GmailConnection?
   composioConnections ComposioConnection[]
   gmailMessageLogs  GmailMessageLog[]
+  strategyExecutions ApplicationStrategyExecution[]
 
   @@index([email])
 }
@@ -288,6 +289,7 @@ model Job {
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   gmailMessageLogs GmailMessageLog[]
   discoveredContacts DiscoveredContact[]
+  strategyExecutions ApplicationStrategyExecution[]
 
   @@index([userId])
   @@index([userId, status])
@@ -411,4 +413,27 @@ model ComposioConnection {
   @@unique([userId, toolkit])
   @@index([userId])
   @@index([authConfigId])
+}
+
+model ApplicationStrategyExecution {
+  id              String    @id @default(cuid())
+  userId          String
+  jobId           String
+  threadId        String    @unique
+  company         String
+  role            String
+  status          String    @default("running")
+  currentStep     String?
+  snapshot        Json
+  errorMessage    String?
+  totalDurationMs Int?
+  completedAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  Job  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, jobId, status])
 }

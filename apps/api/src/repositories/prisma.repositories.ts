@@ -1,5 +1,11 @@
 import { prisma, Prisma, withTransientDbRetry } from "@applyflow/database";
-import { JOB_STATUS_VALUES, type JobStatus } from "@applyflow/shared";
+import {
+  JOB_STATUS_VALUES,
+  type JobStatus,
+  type StrategyExecutionSnapshot,
+  type StrategyExecutionStatus,
+  type StrategyStepName,
+} from "@applyflow/shared";
 import { AppError } from "../utils/appError.js";
 import type {
   AuthRepository,
@@ -10,6 +16,8 @@ import type {
   ProfileRepository,
   PublicProfileRepository,
   ReferralsRepository,
+  StrategyExecutionEntity,
+  StrategyExecutionRepository,
 } from "./contracts.js";
 
 function handleUniqueViolation(error: unknown, message: string): never {
@@ -895,5 +903,129 @@ export const prismaComposioRepository: ComposioConnectionRepository = {
       },
     });
     return result.count > 0;
+  },
+};
+
+function mapStrategyExecutionRow(row: {
+  id: string;
+  userId: string;
+  jobId: string;
+  threadId: string;
+  company: string;
+  role: string;
+  status: string;
+  currentStep: string | null;
+  snapshot: Prisma.JsonValue;
+  errorMessage: string | null;
+  totalDurationMs: number | null;
+  completedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}): StrategyExecutionEntity {
+  return {
+    id: row.id,
+    userId: row.userId,
+    jobId: row.jobId,
+    threadId: row.threadId,
+    company: row.company,
+    role: row.role,
+    status: row.status as StrategyExecutionStatus,
+    currentStep: (row.currentStep as StrategyStepName | null) ?? null,
+    snapshot: row.snapshot as unknown as StrategyExecutionSnapshot,
+    errorMessage: row.errorMessage,
+    totalDurationMs: row.totalDurationMs,
+    completedAt: row.completedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export const prismaStrategyExecutionRepository: StrategyExecutionRepository = {
+  async create(input) {
+    const created = await withTransientDbRetry(() =>
+      prisma.applicationStrategyExecution.create({
+        data: {
+          ...(input.id ? { id: input.id } : {}),
+          userId: input.userId,
+          jobId: input.jobId,
+          threadId: input.threadId,
+          company: input.company,
+          role: input.role,
+          status: input.status,
+          currentStep: input.currentStep,
+          snapshot: input.snapshot as unknown as Prisma.InputJsonValue,
+        },
+      }),
+    );
+    return mapStrategyExecutionRow(created);
+  },
+
+  async findByIdAndUser(id, userId) {
+    const row = await withTransientDbRetry(() =>
+      prisma.applicationStrategyExecution.findFirst({
+        where: { id, userId },
+      }),
+    );
+    return row ? mapStrategyExecutionRow(row) : null;
+  },
+
+  async findActiveByUserAndJob(userId, jobId) {
+    const row = await withTransientDbRetry(() =>
+      prisma.applicationStrategyExecution.findFirst({
+        where: { userId, jobId, status: "running" },
+        orderBy: { createdAt: "desc" },
+      }),
+    );
+    return row ? mapStrategyExecutionRow(row) : null;
+  },
+
+  async findLatestByUserAndJob(userId, jobId) {
+    const row = await withTransientDbRetry(() =>
+      prisma.applicationStrategyExecution.findFirst({
+        where: { userId, jobId },
+        orderBy: { createdAt: "desc" },
+      }),
+    );
+    return row ? mapStrategyExecutionRow(row) : null;
+  },
+
+  async listByUser(userId, limit = 15, jobId) {
+    const rows = await withTransientDbRetry(() =>
+      prisma.applicationStrategyExecution.findMany({
+        where: {
+          userId,
+          ...(jobId ? { jobId } : {}),
+        },
+        orderBy: { updatedAt: "desc" },
+        take: limit,
+      }),
+    );
+    return rows.map(mapStrategyExecutionRow);
+  },
+
+  async update(id, userId, data) {
+    const existing = await prisma.applicationStrategyExecution.findFirst({
+      where: { id, userId },
+    });
+    if (!existing) return null;
+
+    const updated = await withTransientDbRetry(() =>
+      prisma.applicationStrategyExecution.update({
+        where: { id },
+        data: {
+          ...(data.status !== undefined ? { status: data.status } : {}),
+          ...(data.currentStep !== undefined ? { currentStep: data.currentStep } : {}),
+          ...(data.snapshot !== undefined
+            ? { snapshot: data.snapshot as unknown as Prisma.InputJsonValue }
+            : {}),
+          ...(data.errorMessage !== undefined ? { errorMessage: data.errorMessage } : {}),
+          ...(data.totalDurationMs !== undefined
+            ? { totalDurationMs: data.totalDurationMs }
+            : {}),
+          ...(data.completedAt !== undefined ? { completedAt: data.completedAt } : {}),
+        },
+      }),
+    );
+    return mapStrategyExecutionRow(updated);
   },
 };

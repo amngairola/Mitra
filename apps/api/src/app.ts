@@ -29,6 +29,11 @@ import {
 import { ProfileService } from "./modules/profile/profile.service.js";
 import { PublicProfileService } from "./modules/publicProfile/publicProfile.service.js";
 import { ReferralsService } from "./modules/referrals/referrals.service.js";
+import type { StrategyEmailStreamer } from "./modules/ai/strategyEmailStreamer.js";
+import {
+  StrategyService,
+  type StrategyServiceOptions,
+} from "./modules/strategy/strategy.service.js";
 import type {
   AuthRepository,
   ComposioConnectionRepository,
@@ -38,6 +43,7 @@ import type {
   ProfileRepository,
   PublicProfileRepository,
   ReferralsRepository,
+  StrategyExecutionRepository,
 } from "./repositories/contracts.js";
 import {
   prismaAuthRepository,
@@ -48,6 +54,7 @@ import {
   prismaProfileRepository,
   prismaPublicProfileRepository,
   prismaReferralsRepository,
+  prismaStrategyExecutionRepository,
 } from "./repositories/prisma.repositories.js";
 import { createApiRouter } from "./routes/index.js";
 import { getDefaultTokenConfig, type TokenConfig } from "./utils/authCrypto.js";
@@ -65,6 +72,7 @@ export interface CreateAppOptions {
   discoveredContactRepository?: DiscoveredContactRepository;
   gmailRepository?: GmailRepository;
   composioRepository?: ComposioConnectionRepository;
+  strategyRepository?: StrategyExecutionRepository;
   gmailOAuthConfig?: GmailOAuthConfig;
   gmailOAuthAdapter?: GmailOAuthAdapter;
   composioAdapter?: ComposioClientAdapter;
@@ -72,6 +80,8 @@ export interface CreateAppOptions {
   composioGmailAuthConfigId?: string;
   emailGenerationService?: EmailGenerationService;
   outreachLlmRunner?: OutreachLlmRunner;
+  strategyEmailStreamer?: StrategyEmailStreamer;
+  strategyJdAnalyzer?: StrategyServiceOptions["jdAnalyzer"];
   googleTokenVerifier?: GoogleTokenVerifier;
   resumeStorage?: ResumeStorage;
   ocrEngine?: OcrEngine;
@@ -100,6 +110,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const referralsRepo = options.referralsRepository ?? prismaReferralsRepository;
   const gmailRepo = options.gmailRepository ?? prismaGmailRepository;
   const composioRepo = options.composioRepository ?? prismaComposioRepository;
+  const strategyRepo = options.strategyRepository ?? prismaStrategyExecutionRepository;
   const discoveredContactRepo =
     options.discoveredContactRepository ?? prismaDiscoveredContactRepository;
 
@@ -131,6 +142,16 @@ export function createApp(options: CreateAppOptions = {}): Express {
     jobsRepo,
     options.emailGenerationService ?? options.outreachLlmRunner,
     gmailRepo,
+  );
+  const strategyService = new StrategyService(
+    strategyRepo,
+    jobsRepo,
+    profileRepo,
+    referralsRepo,
+    {
+      emailStreamer: options.strategyEmailStreamer,
+      jdAnalyzer: options.strategyJdAnalyzer,
+    },
   );
   const gmailConfig = options.gmailOAuthConfig ?? getDefaultGmailOAuthConfig();
   const gmailService = new GmailService(
@@ -164,6 +185,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       gmailService,
       composioService,
       outreachService,
+      strategyService,
       requireAuth,
       tokenConfig,
     }),

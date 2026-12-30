@@ -144,6 +144,73 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   return (await response.json()) as T;
 }
 
+/**
+ * Fetch helper for streaming endpoints (e.g., SSE) that reuses the same-origin BFF URL mapping,
+ * in-memory Bearer token attachment, and transparent 401 single-flight session refresh.
+ */
+export async function apiStreamFetch(
+  path: string,
+  options: Omit<RequestOptions, "body"> & { body?: unknown } = {},
+): Promise<Response> {
+  const { body, headers, credentials = "include", skipAuth = false, ...rest } = options;
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const url = resolveBffUrl(normalizedPath);
+
+  const performFetch = async (overrideToken?: string | null) => {
+    const token = skipAuth ? null : (overrideToken ?? getAccessTokenFn());
+    const mergedHeaders: Record<string, string> = {
+      Accept: "text/event-stream",
+    };
+    if (headers && typeof headers === "object" && !Array.isArray(headers) && !(headers instanceof Headers)) {
+      Object.assign(mergedHeaders, headers);
+    }
+    if (body !== undefined) {
+      mergedHeaders["Content-Type"] = "application/json";
+    }
+    if (token) {
+      mergedHeaders.Authorization = `Bearer ${token}`;
+    }
+    return fetch(url, {
+      ...rest,
+      credentials,
+      headers: mergedHeaders,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  };
+
+  let response = await performFetch();
+  if (
+    response.status === 401 &&
+    !rest.signal?.aborted &&
+    !skipAuth &&
+    !normalizedPath.startsWith("/api/auth/")
+  ) {
+    const refreshedToken = await refreshSessionFn();
+    if (refreshedToken && !rest.signal?.aborted) {
+      response = await performFetch(refreshedToken);
+    }
+  }
+
+  if (!response.ok) {
+    let rawError: Record<string, unknown> | undefined;
+    try {
+      rawError = (await response.json()) as Record<string, unknown>;
+    } catch {
+      // ignore non-JSON body
+    }
+    const errorObj = (rawError as ApiErrorResponse | undefined)?.error;
+    throw new ApiClientError(
+      response.status,
+      errorObj?.code ?? (response.status >= 500 ? "SERVER_ERROR" : "HTTP_ERROR"),
+      errorObj?.message ?? `Stream failed with status ${response.status}`,
+      rawError,
+      typeof errorObj?.requestId === "string" ? errorObj.requestId : undefined,
+    );
+  }
+
+  return response;
+}
+
 export const apiClient = {
   get: <T>(path: string, options?: Omit<RequestOptions, "method" | "body">) =>
     apiRequest<T>(path, { ...options, method: "GET" }),

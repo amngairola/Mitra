@@ -133,6 +133,9 @@ describe("Mitraa Complete Authentication Overhaul — Google OAuth & Guest Mode"
       authRepository: stores.authRepository,
       profileRepository: stores.profileRepository,
       jobsRepository: stores.jobsRepository,
+      referralsRepository: stores.referralsRepository,
+      gmailRepository: stores.gmailRepository,
+      publicProfileRepository: stores.publicProfileRepository,
       googleTokenVerifier: linkVerifier,
       tokenConfig: TOKEN_CONFIG,
     });

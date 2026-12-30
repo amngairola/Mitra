@@ -13,6 +13,9 @@ import type {
   ProfessionalLinkCategory,
   ProfileMediaType,
   ReferralSourceType,
+  StrategyExecutionSnapshot,
+  StrategyExecutionStatus,
+  StrategyStepName,
 } from "@applyflow/shared";
 
 export interface UserEntity {
@@ -564,4 +567,51 @@ export interface PublicProfileRepository {
     previousSlugToRedirect?: string | null,
   ): Promise<PublicProfileEntity>;
   setPublished(userId: string, isPublished: boolean): Promise<PublicProfileEntity | null>;
+}
+
+export interface StrategyExecutionEntity {
+  id: string;
+  userId: string;
+  jobId: string;
+  threadId: string;
+  company: string;
+  role: string;
+  status: StrategyExecutionStatus;
+  currentStep: StrategyStepName | null;
+  snapshot: StrategyExecutionSnapshot;
+  errorMessage: string | null;
+  totalDurationMs: number | null;
+  completedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StrategyExecutionRepository {
+  create(input: {
+    id?: string;
+    userId: string;
+    jobId: string;
+    threadId: string;
+    company: string;
+    role: string;
+    status: StrategyExecutionStatus;
+    currentStep: StrategyStepName | null;
+    snapshot: StrategyExecutionSnapshot;
+  }): Promise<StrategyExecutionEntity>;
+  findByIdAndUser(id: string, userId: string): Promise<StrategyExecutionEntity | null>;
+  findActiveByUserAndJob(userId: string, jobId: string): Promise<StrategyExecutionEntity | null>;
+  findLatestByUserAndJob(userId: string, jobId: string): Promise<StrategyExecutionEntity | null>;
+  listByUser(userId: string, limit?: number, jobId?: string): Promise<StrategyExecutionEntity[]>;
+  update(
+    id: string,
+    userId: string,
+    data: Partial<{
+      status: StrategyExecutionStatus;
+      currentStep: StrategyStepName | null;
+      snapshot: StrategyExecutionSnapshot;
+      errorMessage: string | null;
+      totalDurationMs: number | null;
+      completedAt: Date | null;
+    }>,
+  ): Promise<StrategyExecutionEntity | null>;
 }

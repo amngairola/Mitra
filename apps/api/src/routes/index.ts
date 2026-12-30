@@ -20,6 +20,8 @@ import { createPublicProfileRouter } from "../modules/publicProfile/publicProfil
 import type { PublicProfileService } from "../modules/publicProfile/publicProfile.service.js";
 import { createReferralsRouter } from "../modules/referrals/referrals.routes.js";
 import type { ReferralsService } from "../modules/referrals/referrals.service.js";
+import { createStrategyRouter } from "../modules/strategy/strategy.routes.js";
+import type { StrategyService } from "../modules/strategy/strategy.service.js";
 import type { TokenConfig } from "../utils/authCrypto.js";
 
 export interface ApiRouterDeps {
@@ -33,6 +35,7 @@ export interface ApiRouterDeps {
   gmailService: GmailService;
   composioService: ComposioService;
   outreachService: OutreachService;
+  strategyService: StrategyService;
   requireAuth: RequestHandler;
   tokenConfig: TokenConfig;
 }
@@ -57,6 +60,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   router.use("/gmail", createGmailRouter(deps.gmailService, deps.requireAuth));
   router.use("/composio", createComposioRouter(deps.composioService, deps.requireAuth));
   router.use("/outreach", createOutreachRouter(deps.outreachService, deps.requireAuth));
+  router.use("/strategy", createStrategyRouter(deps.strategyService, deps.requireAuth));
 
   return router;
 }

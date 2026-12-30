@@ -111,6 +111,17 @@ async function proxyRequest(
       return new NextResponse(null, { status: backendResponse.status, headers: responseHeaders });
     }
 
+    // Stream SSE responses directly without buffering so agent progress reaches the browser in real time.
+    if (contentType && contentType.toLowerCase().includes("text/event-stream") && backendResponse.body) {
+      responseHeaders.set("cache-control", "no-cache, no-transform");
+      responseHeaders.set("x-accel-buffering", "no");
+      responseHeaders.set("connection", "keep-alive");
+      return new NextResponse(backendResponse.body, {
+        status: backendResponse.status,
+        headers: responseHeaders,
+      });
+    }
+
     const responseBody = await backendResponse.arrayBuffer();
 
     // Never forward raw upstream HTML/text 5xx error pages (e.g., proxy cold-start pages) to browser JS.
